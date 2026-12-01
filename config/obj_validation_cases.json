@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "purpose": "User-prioritized OBJ appearance regression cases",
+  "preserve_reference_jobs": true,
+  "keyframes": [0, 25, 49],
+  "cases": [
+    {
+      "reference_job": "objtask_20261124_231415_c8a7ee",
+      "source_clip": "/mnt/done_data_new/18_bev-obj/01_G91/03_compensate_new_170cm/20260727_G91_170cm_ld_shuoyu_1v_AEB_CPTA/113816-1784599616.166",
+      "focus": ["paint", "glass", "contact_shadow", "edge_detail"]
+    },
+    {
+      "reference_job": "objtask_20261126_080103_727f9f",
+      "source_clip": "/mnt/done_data_new/18_bev-obj/01_G91/03_compensate_new_170cm/20260727_G91_170cm_ld_shuoyu_1v_AEB_CPTA/110166-1784195567.369",
+      "focus": ["multiple_assets", "turning", "daytime_lamps", "paint", "glass"]
+    }
+  ]
+}

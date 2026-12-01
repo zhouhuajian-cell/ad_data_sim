@@ -73,40 +73,106 @@ def inspect(raw, module='obj'):
 
 def assets():
     data=json.load(open(INDEX,encoding='utf-8'));out=[]
+    from obj_surface_lights import profiles
+    lamp_profiles=profiles()
     for a in data.get('assets',[]):
-        if a.get('true_class') not in ('car','suv','van','pickup'):continue
+        if not a.get('uid') or not a.get('true_class'):continue
         if not os.path.isfile(a.get('path','')):continue
-        out.append({'uid':a['uid'],'class':a['true_class'],'lwh':a.get('lwh')})
+        profile=lamp_profiles.get(a['uid'])
+        if profile and profile.get('model_sha256')!=a.get('model_sha256'):profile=None
+        out.append({'uid':a['uid'],'class':a['true_class'],'lwh':a.get('lwh'),'lamp_profile':profile})
     return out
 
-def start(body):
-    body=dict(body);body['country']=country_code(body.get('country'))
-    source=inspect(body.get('path'), body.get('module') or 'obj')
-    # START-GND-BRANCH: GND 走独立分支
-    if str(body.get('module') or 'obj').lower()=='gnd':
-        return _start_gnd(body,source)
+def normalize_placements(placements,available=None):
+    import copy,math
+    from manual_route import validate_route
+    placements=copy.deepcopy(placements)
+    if not isinstance(placements,list) or not 1<=len(placements)<=6:raise ValueError('请摆放 1 至 6 个目标')
+    available=available if available is not None else {a['uid']:a for a in assets()}
+    for item in placements:
+        if not isinstance(item,dict) or item.get('uid') not in available:raise ValueError('摆放素材无效或已删除')
+        item['speed_mode']=str(item.get('speed_mode') or 'relative')
+        if item['speed_mode'] not in ('relative','absolute'):raise ValueError('速度模式无效')
+        for key,lo,hi in [('x',2.,200.),('y',-25.,25.),('yaw',-360.,360.),('speed',-15.,55.)]:
+            value=float(item.get(key,0.))
+            if not math.isfinite(value) or not lo<=value<=hi:raise ValueError('摆放参数超出范围：'+key)
+            item[key]=value
+        if item['speed_mode']=='absolute' and item['speed']<0:raise ValueError('世界速度不能小于0')
+        validate_route(item)
+    return placements
+
+
+def launch_deferred(job):
+    if not re.fullmatch(r'objtask_\d{8}_\d{6}_[0-9a-f]{6}',job):raise ValueError('任务ID无效')
+    out=os.path.join(OUT,job);mp=os.path.join(out,'task.json');meta=json.load(open(mp))
+    if not meta.get('deferred'):raise ValueError('任务已经启动')
+    env=dict(os.environ,PYTHONPATH='/opt/ue5_synth/tools',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+    try:
+        with open(os.path.join(out,'run.log'),'a') as log:
+            proc=subprocess.Popen(['/opt/ad_mining/venv/bin/python','-u','/opt/ue5_synth/tools/task_obj_runner.py',os.path.join(out,'config.json')],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+    except Exception as exc:
+        meta.update(deferred=False,failure='启动渲染失败：'+str(exc))
+        tmp=mp+'.tmp';json.dump(meta,open(tmp,'w'),ensure_ascii=False);os.replace(tmp,mp)
+        raise
+    meta.update(pid=proc.pid,deferred=False,versions=versions())
+    tmp=mp+'.tmp';json.dump(meta,open(tmp,'w'),ensure_ascii=False);os.replace(tmp,mp)
+
+
+def build_obj_setup(body):
+    import copy
+    body=copy.deepcopy(body)
     available={a['uid']:a for a in assets()}
+    placements=body.get('placements')
+    if placements is not None:
+        placements=normalize_placements(placements,available)
+        body['asset_ids']=[i.get('uid') for i in placements]
+        body['asset_mode']='manual'
+        body['trajectory']='manual_world'
+        body['allow_oncoming']=False
     if body.get('asset_mode')=='random':
         count=int(body.get('count') or 1)
         if not 1<=count<=3 or len(available)<count:raise ValueError('可用素材不足，数量须为 1 至 3')
         requested=random.SystemRandom().sample(list(available),count)
     else:
         requested=body.get('asset_ids') or ([body.get('asset_id')] if body.get('asset_id') else [])
-    if not isinstance(requested,list) or not 1<=len(requested)<=3:raise ValueError('请选择 1 至 3 个 OBJ 素材')
+    if not isinstance(requested,list) or not 1<=len(requested)<=(6 if placements is not None else 3):raise ValueError('请选择 1 至 3 个 OBJ 素材')
     selected=[]
     for uid in requested:
         asset=available.get(str(uid or ''))
         if not asset:raise ValueError('存在无效的 OBJ 3D 素材')
         selected.append(asset)
     asset=selected[0];uid=asset['uid']
+    opacity_strength = float(body.get('opacity_strength', 1.5))
+    if not 0.0 <= opacity_strength <= 2.0:raise ValueError('目标不透明度强度须在 0 到 2 之间')
     # API-RIGHT-MODE: straight / turn(左转) / right(右转)
     mode=body.get('trajectory','random')
-    if mode not in ('random','follow_road','straight','turn','right'):raise ValueError('轨迹类型无效')
-    if len(selected)>1 and mode not in ('random','follow_road'):raise ValueError('多素材请选择随机轨迹或沿自车轨迹')
-    motions=random.SystemRandom().sample(['straight','turn','right'],len(selected)) if mode=='random' else [mode if mode in ('turn','right') else 'straight']*len(selected)
+    if mode=='manual_world' and placements is None:raise ValueError('人工摆放参数缺失')
+    if mode not in ('random','follow_road','straight','turn','right','cross_lr','cross_rl','manual_world'):raise ValueError('轨迹类型无效')
+    if len(selected)>1 and mode not in ('random','follow_road','manual_world'):raise ValueError('多素材请选择随机轨迹或沿自车轨迹')
+    motions=random.SystemRandom().sample(['straight','turn','right'],len(selected)) if mode=='random' else [mode if mode in ('turn','right','cross_lr','cross_rl') else 'straight']*len(selected)
     allow_oncoming=bool(body.get('allow_oncoming',False))
     if allow_oncoming and mode!='random':raise ValueError('对向行驶请使用随机轨迹模式')
     specs=[{'uid':a['uid'],'class':a['class'],'motion':m,'direction':random.SystemRandom().choice(['same','oncoming']) if allow_oncoming else 'same'} for a,m in zip(selected,motions)]
+    if placements is not None:
+        for spec,placement in zip(specs,placements):
+            spec['placement']={k:placement[k] for k in ('x','y','yaw','speed','speed_mode')}
+            if placement.get('route'):spec['placement']['route']=placement['route']
+    if placements is not None:body['placements']=placements
+    return dict(body=body,placements=placements,selected=selected,asset=asset,uid=uid,opacity_strength=opacity_strength,mode=mode,specs=specs)
+
+
+def start(body, defer=False):
+    body=dict(body);body['country']=country_code(body.get('country'))
+    source=inspect(body.get('path'), body.get('module') or 'obj')
+    # START-GND-BRANCH: GND 走独立分支
+    if str(body.get('module') or 'obj').lower()=='gnd':
+        return _start_gnd(body,source)
+    setup=build_obj_setup(body);body=setup['body'];placements=setup['placements'];selected=setup['selected'];asset=setup['asset'];uid=setup['uid'];opacity_strength=setup['opacity_strength'];mode=setup['mode'];specs=setup['specs']
+    require_lidar=bool(body.get('require_lidar_motion',placements is not None))
+    if require_lidar:
+        from label_gate import list_clip_frames
+        missing=[os.path.splitext(os.path.basename(im))[0] for im,x in list_clip_frames(source['path']) if not os.path.isfile(os.path.join(source['path'],'lidar_hs_pandar128_topmiddle',os.path.splitext(os.path.basename(im))[0]+'.bin'))]
+        if missing:raise ValueError('该clip缺少逐帧雷达点云：'+','.join(missing[:3]))
     source_path=source['path'];clip=os.path.basename(source_path)
     parent=os.path.dirname(source_path);batch='task_'+hashlib.sha256(parent.encode()).hexdigest()[:16]
     os.makedirs(ROOT,exist_ok=True);dest=os.path.join(ROOT,batch)
@@ -115,13 +181,13 @@ def start(body):
     else:os.symlink(parent,dest,target_is_directory=True)
     job='objtask_'+time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:6]
     out=os.path.join(OUT,job);os.makedirs(out)
-    cfg={'batch':batch,'clip':clip,'out':out,'params':{'cls':asset['class'],'asset_id':uid,'asset_specs':specs, 'count':len(selected),'dist_min':12,'dist_max':30,'lat':3.5,'lateral_candidates':([0.0,-3.5,3.5] if mode in ('random','follow_road') else [0.0]),'contact_sink_m':0,'occlusion':True,'world_speed_mps':8.0,'relative_speed_mps':1.0,'trajectory_mode':mode,'lights':{'enabled':True,'target':'driving','brightness':1.0,'mode':'steady'}}}
+    cfg={'batch':batch,'clip':clip,'out':out,'params':{'cls':asset['class'],'asset_id':uid,'asset_specs':specs, 'count':len(selected),'dist_min':12,'dist_max':30,'lat':3.5,'lateral_candidates':([0.0,-3.5,3.5] if mode in ('random','follow_road') else [0.0]),'contact_sink_m':0,'occlusion':True,'opacity_strength':opacity_strength,'require_lidar_motion':require_lidar,'world_speed_mps':8.0,'relative_speed_mps':1.0,'trajectory_mode':mode,'lights':{'enabled':True,'target':'driving','brightness':1.0,'mode':'steady'}}}
     config=os.path.join(out,'config.json');json.dump(cfg,open(config,'w'),ensure_ascii=False)
-    meta={'job':job,'source':str(body['path']),'country':str(body.get('country') or ''),'trajectory':mode,'asset_ids':[a['uid'] for a in selected],'asset_specs':specs,'frames':source['frames'],'created':time.time(),'versions':versions()}
+    meta={'job':job,'source':str(body['path']),'country':str(body.get('country') or ''),'trajectory':mode,'asset_ids':[a['uid'] for a in selected],'asset_specs':specs,'frames':source['frames'],'created':time.time(),'versions':versions(),'module':'obj','batch':batch,'clip':clip}
     json.dump(meta,open(os.path.join(out,'task.json'),'w'),ensure_ascii=False)
-    env=dict(os.environ,PYTHONPATH='/opt/ue5_synth/tools',HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
-    log=open(os.path.join(out,'run.log'),'w');proc=subprocess.Popen(['/opt/ad_mining/venv/bin/python','-u','/opt/ue5_synth/tools/task_obj_runner.py',config],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True);log.close()
-    meta['pid']=proc.pid;json.dump(meta,open(os.path.join(out,'task.json'),'w'),ensure_ascii=False)
+    meta.update(pid=0,deferred=True,batch_parent=body.get('batch_parent'),scene_template_hash=body.get('scene_template_hash'))
+    json.dump(meta,open(os.path.join(out,'task.json'),'w'),ensure_ascii=False)
+    if not defer:launch_deferred(job)
     return {'ok':True,'job':job,'frames':source['frames'],'out':out,'batch':batch,'clip':clip,'module':('gnd' if str(body.get('module') or '').lower()=='gnd' else 'obj')}
 
 def _start_gnd(body,source):
@@ -223,6 +289,14 @@ def _last_error(out):
 def status(job):
     if not re.fullmatch(r'(obj|gnd)task_\d{8}_\d{6}_[0-9a-f]{6}',str(job or '')):raise ValueError('任务 ID 无效')
     out=os.path.join(OUT,job);meta=json.load(open(os.path.join(out,'task.json')))
+    if meta.get('failure') or meta.get('deferred'):
+        error=meta.get('failure');queued=bool(meta.get('deferred'))
+        if queued and meta.get('batch_worker_pid'):
+            try:
+                with open('/proc/%d/stat'%meta['batch_worker_pid']) as f:queued=f.read().split(') ',1)[1][:1]!='Z'
+            except OSError:queued=False
+            if not queued:error='批量调度进程已中断，任务尚未开始'
+        return {'ok':True,'job':job,'state':'running' if queued else 'failed','queued':queued,'error':error,'frames':meta.get('frames',0),'done':0,'out':out,'batch':meta.get('batch',''),'clip':meta.get('clip',''),'module':'obj'}
     try:
         cfg=json.load(open(os.path.join(out,'config.json'),encoding='utf-8'))
     except Exception:

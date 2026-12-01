@@ -42,6 +42,8 @@ BG = CFG["bg"]
 K = CFG["K"]          # {fx,fy,cx,cy,W,H}
 T_W2C = CFG["T"]      # 4x4 list
 VEHICLES = CFG["vehicles"]   # [{uid, x, y, yaw, class}]
+LIGHTING=CFG.get('lighting') or {'mode':'day','world_strength':.8,'sun_energy':1.2,'contact_energy':300.,'exposure':0.,'gamma':1.}
+
 YEARS = CFG.get("seed", 0)
 
 
@@ -60,12 +62,25 @@ def setup_scene():
     sc.render.engine = "CYCLES"
     sc.render.resolution_x = K["W"]
     sc.render.resolution_y = K["H"]
-    sc.render.resolution_percentage = 50
+    # Small road users lose recognisable details when half-resolution renders
+    # are enlarged back to 4K. Keep full-clip settings stable across frames.
+    _detail_classes = {"pedestrian", "rider", "bicycle", "tricycle"}
+    _high_detail = any(str(v.get("class", "")).lower() in _detail_classes
+                       for v in VEHICLES)
+    sc.render.resolution_percentage = 100
     sc.render.film_transparent = True
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGBA"
-    sc.cycles.samples = 8
+    sc.cycles.samples = 48 if LIGHTING.get('mode')=='night' else 32
+    sc.cycles.seed=int(YEARS)
+    sc.cycles.use_animated_seed=False
     sc.cycles.use_denoising = True
+    sc.render.filter_size=.75
+    sc.view_settings.view_transform='AgX'
+    sc.view_settings.exposure=float(LIGHTING.get('exposure',0.))
+    sc.view_settings.gamma=float(LIGHTING.get('gamma',1.))
+    try:sc.view_settings.look='AgX - Medium High Contrast'
+    except TypeError:pass
     sc.cycles.max_bounces = 4
     try:
         p = bpy.context.preferences.addons["cycles"].preferences
@@ -83,8 +98,8 @@ def setup_scene():
     w.use_nodes = True
     bgn = w.node_tree.nodes["Background"]
     bgn.inputs[0].default_value = (0.62, 0.66, 0.74, 1)
-    bgn.inputs[1].default_value = 2.2   # SHADOW-SOFT: 环境光补足
-    if CFG.get('hdri_enabled', False):
+    bgn.inputs[1].default_value = float(LIGHTING['world_strength'])   # SHADOW-SOFT: 环境光补足
+    if CFG.get('hdri_enabled', False) and LIGHTING.get('mode')!='night':
         path='/data/assets_global/HDRI/urban_street_01_1k.hdr'
         if os.path.isfile(path):
             env=w.node_tree.nodes.new('ShaderNodeTexEnvironment')
@@ -106,7 +121,10 @@ def make_camera():
     cd.lens = K["fx"] * 36.0 / W
     # shift: cx_render = W/2 - shift_x*W  =>  shift_x = (W/2 - cx)/W
     cd.shift_x = (W / 2.0 - K["cx"]) / W
-    cd.shift_y = (H / 2.0 - K["cy"]) / H
+    ratio=float(K['fx'])/float(K['fy'])
+    sc.render.pixel_aspect_x=max(1.,1./ratio)
+    sc.render.pixel_aspect_y=max(1.,ratio)
+    cd.shift_y = (K['cy'] - H / 2.0) * ratio / W
     cam = bpy.data.objects.new("Cam", cd)
     sc.collection.objects.link(cam)
     sc.camera = cam
@@ -176,7 +194,7 @@ def setup_shadow_catcher():
 
 def add_sun():
     d = bpy.data.lights.new("Sun", type="SUN")
-    d.energy = 1.2                 # SHADOW-SOFT: 弱化直射
+    d.energy = float(LIGHTING['sun_energy'])                 # SHADOW-SOFT: 弱化直射
     d.angle = math.radians(25)     # SHADOW-SOFT: 大角度 = 软阴影
     o = bpy.data.objects.new("Sun", d)
     bpy.context.scene.collection.objects.link(o)
@@ -190,12 +208,12 @@ def add_contact_light():
     悬浮。大面积弱顶光只增强接触区，不制造硬黑椭圆。
     """
     d = bpy.data.lights.new("ContactSky", type="AREA")
-    d.energy = 420.0
+    d.energy = float(LIGHTING['contact_energy'])
     d.shape = "DISK"
     d.size = 7.0
     o = bpy.data.objects.new("ContactSky", d)
     bpy.context.scene.collection.objects.link(o)
-    o.location = (18.0, 0.0, 14.0)
+    o.location = (sum(float(v['x']) for v in VEHICLES)/max(1,len(VEHICLES)),sum(float(v['y']) for v in VEHICLES)/max(1,len(VEHICLES)),10.0)
     # Area light 默认沿局部 -Z 发光，零旋转即垂直照向路面。
     o.rotation_euler = (0.0, 0.0, 0.0)
 
@@ -212,11 +230,15 @@ def main():
     for v in VEHICLES:
         uid = v["uid"]
         # GLB-PATH-DIRECT: 优先用 vehicles 里给的具体路径
-        direct_glb = v.get("glb")
+        direct_glb = (idx.get(uid) or {}).get("native_path") or v.get("glb")
         if direct_glb and os.path.isfile(direct_glb):
             before = set(bpy.data.objects.keys())
             try:
-                bpy.ops.import_scene.gltf(filepath=direct_glb)
+                if direct_glb.endswith('.blend'):
+                    from blendkit_native import import_native
+                    import_native(direct_glb)
+                else:
+                    bpy.ops.import_scene.gltf(filepath=direct_glb)
             except Exception as e:
                 log("direct import fail %s: %s" % (uid, str(e)[:60]))
                 continue

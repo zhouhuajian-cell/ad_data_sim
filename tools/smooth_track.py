@@ -193,9 +193,24 @@ def build_ego_path_track(poses, stems, offset_m=18., lateral_m=0., relative_spee
         center,tangent=point_at(q);normal=np.array([-tangent[1],tangent[0]])
         xy=center+normal*float(lateral_m);yaw=math.atan2(tangent[1],tangent[0])
         positions[stem]=(float(xy[0]),float(xy[1]),float(yaw))
-    if motion not in ('straight','turn','right'):raise ValueError('invalid object motion')
+    if motion not in ('straight','turn','right','cross_lr','cross_rl'):raise ValueError('invalid object motion')
     if direction not in ('same','oncoming'):raise ValueError('invalid travel direction')
-    if motion in ('turn','right') or direction=='oncoming':
+    if motion in ('cross_lr','cross_rl'):
+        # Fixed world-space transverse path, anchored in the first LiDAR frame.
+        # The road and collision gates remain mandatory; this is not a lane map.
+        sign = -1. if motion == 'cross_lr' else 1.
+        origin = xyz[0,:2] + f0 * float(offset_m)
+        normal = np.array([-f0[1], f0[0]])
+        duration = float(dt[-1])
+        if duration < 1.0:
+            raise ValueError('片段太短，无法生成可信横穿轨迹')
+        start = -sign * 5.0
+        speed = 10.0 / duration
+        yaw = math.atan2(sign * normal[1], sign * normal[0])
+        for i,stem in enumerate(stems):
+            xy = origin + normal * (start + sign * speed * float(dt[i]))
+            positions[stem] = (float(xy[0]),float(xy[1]),yaw)
+    if motion in ('turn','right') or (direction=='oncoming' and motion not in ('cross_lr','cross_rl')):
         origin=np.asarray(positions[stems[0]][:2],float);heading=float(positions[stems[0]][2])
         if direction=='oncoming':heading+=math.pi
         forward=np.array([math.cos(heading),math.sin(heading)]);left=np.array([-forward[1],forward[0]])
@@ -236,7 +251,7 @@ def precheck_track(track_lidar, stems, obst_by_stem,
                    max_collision_ratio=0.20,
                    max_pts=15,
                    expand_long=1.0, expand_lat=0.6,
-                   x_min=2.0, x_max=80.0, y_max=10.0):
+                   x_min=2.0, x_max=80.0, y_max=10.0, ground_by_stem=None):
     """整条轨迹的片段级预检。
 
     Returns: dict(ok, collision_frames, total, ratio, reason)
@@ -246,6 +261,7 @@ def precheck_track(track_lidar, stems, obst_by_stem,
     n_coll = 0
     total = 0
     bad = []
+    details = {}
     for s in stems:
         d = track_lidar.get(s)
         if d is None:
@@ -259,10 +275,12 @@ def precheck_track(track_lidar, stems, obst_by_stem,
         virt = {"x": x, "y": y, "z": 0.0,
                 "yaw": math.degrees(d["yaw_rad"]),
                 "size": list(lwh)}
+        if ground_by_stem is not None:virt["ground_z"]=ground_by_stem[s]
         ok, info = check_placement_cloud(
             obst_by_stem.get(s, np.zeros((0, 3), np.float32)),
             virt, plane, expand_long=expand_long,
             expand_lat=expand_lat, max_pts=max_pts)
+        if info.get('severity')!='clear':details[s]=info
         if not ok:
             n_coll += 1
             bad.append(s)
@@ -272,7 +290,7 @@ def precheck_track(track_lidar, stems, obst_by_stem,
         (ratio <= max_collision_ratio)
     return {"ok": ok, "collision_frames": n_coll,
             "total": total, "ratio": round(ratio, 3),
-            "bad_stems": bad[:10],
+            "bad_stems": bad,"details":details,
             "reason": "ok" if ok else
                       "碰撞率 %.0f%% > %.0f%%" % (ratio * 100,
                                                   max_collision_ratio * 100)}
@@ -338,7 +356,7 @@ def plan_multiple_tracks(poses, stems, obst_by_stem, planes_by_stem, asset_specs
         if size.shape!=(3,) or np.any(~np.isfinite(size)) or np.any(size<=0):raise ValueError('invalid asset dimensions')
         best=None
         for off in offset_candidates:
-            for lat in lateral_candidates:
+            for lat in ((0.,) if spec.get('motion') in ('cross_lr','cross_rl') else lateral_candidates):
                 # Keep targets in separate lateral corridors; 3D-safe vehicles
                 # placed one behind the other may otherwise collapse into one
                 # confusing image-space overlap. This is only a preliminary gate.
@@ -365,3 +383,142 @@ def plan_multiple_tracks(poses, stems, obst_by_stem, planes_by_stem, asset_specs
         if best is None:raise ValueError('无法为素材 %s 规划无冲突的连续轨迹'%spec['uid'])
         accepted.append(best[1])
     return accepted
+
+
+def oriented_boxes_overlap(a, size_a, b, size_b, margin=.15):
+    """Separating-axis test; a circumscribed circle rejects valid adjacent lanes."""
+    ca,sa=math.cos(a[2]),math.sin(a[2]);cb,sb=math.cos(b[2]),math.sin(b[2])
+    axes_a=np.array([[ca,sa],[-sa,ca]]);axes_b=np.array([[cb,sb],[-sb,cb]])
+    delta=np.array(b[:2])-np.array(a[:2])
+    ha=np.array(size_a[:2],float)/2+margin/2;hb=np.array(size_b[:2],float)/2+margin/2
+    for axis in np.vstack([axes_a,axes_b]):
+        reach_a=float(np.abs(axes_a@axis)@ha);reach_b=float(np.abs(axes_b@axis)@hb)
+        if abs(float(delta@axis))>=reach_a+reach_b:return False
+    return True
+
+
+def ego_speed_profile(poses,stems):
+    """Planar LiDAR odometry speed; shared by preview and relative-speed motion."""
+    if not stems:return np.empty(0)
+    if len(stems)==1:return np.array([0.])
+    times=np.asarray([float(s) for s in stems]);intervals=np.diff(times)
+    if np.any(intervals<=0):raise ValueError('帧时间必须递增')
+    xy=np.asarray([np.asarray(poses[s],float)[:2,3] for s in stems])
+    segment=np.linalg.norm(np.diff(xy,axis=0),axis=1)/intervals
+    if not np.isfinite(segment).all():raise ValueError('自车位姿包含无效数值')
+    speed=np.clip(np.r_[segment[0],segment],0.,55.)
+    return np.clip(np.asarray(smooth_ground_z(speed.tolist(),window=9,poly=2)),0.,55.)
+
+
+def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
+    """Absolute user placement in first LiDAR coordinates, then world motion."""
+    if not stems: raise ValueError('没有帧')
+    first = np.asarray(poses[stems[0]], float)
+    times = np.array([float(s) for s in stems]); dt=times-times[0]
+    if np.any(np.diff(times)<=0):raise ValueError('帧时间必须递增')
+    heading = math.atan2(first[1,0],first[0,0])
+    intervals=np.diff(times)
+    ego_speed=ego_speed_profile(poses,stems)
+    accepted=[]
+    for i,spec in enumerate(specs):
+        p=spec['placement']; yaw=math.radians(float(p['yaw'])); speed=float(p['speed'])
+        origin=first @ np.array([float(p['x']),float(p['y']),0.,1.])
+        direction=first[:3,:3] @ np.array([math.cos(yaw),math.sin(yaw),0.])
+        mode=p.get('speed_mode','absolute')
+        if mode not in ('relative','absolute'):raise ValueError('速度模式无效')
+        velocity=np.clip(ego_speed+speed,0.,55.) if mode=='relative' else np.full(len(stems),speed)
+        distance=np.r_[0.,np.cumsum((velocity[1:]+velocity[:-1])*.5*intervals)]
+        from manual_route import sample_route
+        route=sample_route(p,distance)
+        # Renderer adds 180 degrees to its track convention.
+        positions={s:(float(origin[0]+direction[0]*travel),float(origin[1]+direction[1]*travel),heading+yaw-math.pi) for s,travel in zip(stems,distance)}
+        if route is not None:
+            xy,angles=route;positions={}
+            for s,q,a in zip(stems,xy,angles):
+                v=first@np.array([q[0],q[1],0.,1.]);forward=first[:3,:3]@np.array([math.cos(a),math.sin(a),0.])
+                positions[s]=(float(v[0]),float(v[1]),math.atan2(forward[1],forward[0])-math.pi)
+        track={'positions':positions,'lateral_m':p['y'],'offset_m':p['x'],
+               'motion':'manual_world','trajectory_kind':'manual_world','world_frame':'first_lidar','placement':dict(p)}
+        local=world_to_lidar(track,poses,stems)
+        ground,ground_info=manual_ground_heights(poses,stems,local,planes,return_diagnostics=True,world_positions=positions)
+        from obj_ground_pose import ground_rotation
+        world_rotations={s:ground_rotation(positions[s][2]+math.pi-heading,ground_info['normals_world'][s]) for s in stems}
+        rotations_lidar={s:(np.asarray(poses[s])[:3,:3].T@first[:3,:3]@world_rotations[s]).tolist() for s in stems}
+        check=precheck_track(local,stems,obstacles,planes,spec['lwh'],max_collision_ratio=0.,y_max=25.,ground_by_stem=ground,x_max=200.)
+        if strict and not check['ok']:raise ValueError('目标 %d：真实场景碰撞 %d/%d 帧，可评估 %d/%d 帧；首个冲突 %s。请调整位置或速度'%(i+1,check['collision_frames'],check['total'],check['total'],len(stems),','.join(check['bad_stems'][:3]) or '无'))
+        pair_conflicts=[]
+        for prior_index,prev in enumerate(accepted):
+            conflicts=[s for s in stems if oriented_boxes_overlap(positions[s],spec['lwh'],prev['track']['positions'][s],prev['size'])]
+            pair_conflicts.extend({'stem':s,'other':prior_index} for s in conflicts)
+            conflict=conflicts[0] if conflicts else None
+            if strict and conflict is not None:
+                raise ValueError('目标 %d 与目标 %d 在第 %d 帧发生车体重叠，请调整方向、位置或速度（时刻 %s）'%(i+1,prior_index+1,stems.index(conflict)+1,conflict))
+        accepted.append({'track':track,'lidar':local,'precheck':check,'size':spec['lwh'],'pair_conflicts':pair_conflicts,'ground_z':ground,'ground_support':ground_info,'rotations_lidar':rotations_lidar,'rotations_world':{s:r.tolist() for s,r in world_rotations.items()}})
+    return accepted
+
+
+def manual_ground_heights(poses,stems,local,planes,return_diagnostics=False,world_positions=None):
+    """Smooth height in a fixed world frame, never smooth camera-relative Z."""
+    from lidar_depth_core import ground_z
+    inv=np.linalg.inv(np.asarray(poses[stems[0]],float));transforms=[];raw=[];support=[];normals=[]
+    chunks=planes.get('_world_ground_chunks') or [];cloud=np.concatenate(chunks) if chunks else np.empty((0,3))
+    tree=None
+    if len(cloud):
+        from scipy.spatial import cKDTree
+        tree=cKDTree(cloud[:,:2])
+    for s in stems:
+        m=inv@np.asarray(poses[s],float);p=local[s];z=ground_z(planes[s],p['x'],p['y'])
+        world=m@np.array([p['x'],p['y'],z,1.]);height=float(world[2]);count=0
+        normal=m[:3,:3]@np.asarray(planes[s]['normal'],float)
+        if normal[2]<0:normal=-normal
+        if world_positions is not None:
+            wp=inv@np.r_[world_positions[s][:2],0.,1.];world[:2]=wp[:2]
+        if tree is not None:
+            ids=tree.query_ball_point(world[:2],7.)
+            q=cloud[ids];q=q[np.abs(q[:,1]-world[1])<3.] if len(q) else q
+            if len(q)>=40 and np.ptp(q[:,0])>3 and np.ptp(q[:,1])>.8:
+                # Fit in centered coordinates, reject high obstacles and outliers.
+                v=q[:,:2]-world[:2];a=np.c_[v,np.ones(len(v))];keep=np.ones(len(q),bool)
+                for _ in range(4):
+                    if keep.sum()<30:break
+                    coef=np.linalg.lstsq(a[keep],q[keep,2],rcond=None)[0];res=q[:,2]-a@coef
+                    median=np.median(res[keep]);mad=np.median(abs(res[keep]-median));keep=abs(res-median)<max(.04,3*1.4826*mad)
+                if keep.sum()>=30 and np.hypot(*coef[:2])<.15 and abs(coef[2]-height)<.5:
+                    height=float(coef[2]);count=int(keep.sum());normal=np.array([-coef[0],-coef[1],1.])
+        support.append(count);transforms.append(m);raw.append(height);normals.append(normal/np.linalg.norm(normal))
+    if any(support) and not all(support):
+        good=np.flatnonzero(support);times=np.array([float(s) for s in stems]);supported=np.array(raw)[good]
+        # Hold the nearest validated surface beyond measured coverage. Do not
+        # invent a far slope from per-frame near-road RANSAC fits.
+        filled=np.interp(times,times[good],supported)
+        raw=[raw[i] if support[i] else float(filled[i]) for i in range(len(raw))]
+    # Surface orientation is smoothed in the same fixed frame as height.
+    # Never average camera-relative normals: that would suppress real ego pitch.
+    normals=np.asarray(normals);times=np.array([float(s) for s in stems])
+    if any(support):
+        good=np.flatnonzero(support)
+        normals=np.column_stack([np.interp(times,times[good],normals[good,k]) for k in range(3)])
+    normals=np.column_stack([smooth_ground_z([np.median(normals[max(0,i-2):i+3,k]) for i in range(len(stems))],window=11,poly=2) for k in range(3)])
+    normals/=np.linalg.norm(normals,axis=1)[:,None]
+    local_normals={s:(m[:3,:3].T@n).tolist() for s,m,n in zip(stems,transforms,normals)}
+    # Median removes isolated RANSAC errors; SG retains the road grade.
+    med=[float(np.median(raw[max(0,i-2):min(len(raw),i+3)])) for i in range(len(raw))]
+    z_world=smooth_ground_z(med,window=11,poly=2);out={}
+    for s,m,z in zip(stems,transforms,z_world):
+        p=local[s]
+        if abs(m[2,2])<.5:raise ValueError('自车姿态异常，无法稳定接地')
+        if world_positions is None:
+            out[s]=float((z-m[2,0]*p['x']-m[2,1]*p['y']-m[2,3])/m[2,2])
+        else:
+            wp=inv@np.r_[world_positions[s][:2],0.,1.];wp[2]=z;lp=np.linalg.inv(m)@wp
+            p['x']=float(lp[0]);p['y']=float(lp[1]);out[s]=float(lp[2])
+    if return_diagnostics:return out,{'supported_frames':sum(n>0 for n in support),'total':len(stems),'world_z_max_step_m':float(np.max(abs(np.diff(z_world)))) if len(z_world)>1 else 0.,'normals_lidar':local_normals,'normals_world':{s:n.tolist() for s,n in zip(stems,normals)}}
+    return out
+
+
+def collect_world_road(xyz,plane,relative_pose):
+    """Conservative near-road observations, aligned across the full clip."""
+    n=np.asarray(plane['normal']);res=np.abs(xyz@n+plane['offset'])
+    q=xyz[(xyz[:,0]>3)&(xyz[:,0]<45)&(np.abs(xyz[:,1])<12)&(res<.22)]
+    if len(q)>3000:q=q[np.linspace(0,len(q)-1,3000).astype(int)]
+    return (np.asarray(relative_pose)@np.c_[q,np.ones(len(q))].T).T[:,:3]

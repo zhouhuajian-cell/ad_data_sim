@@ -76,7 +76,7 @@ def radial_to_camera_z(radial_depth, K):
 
 
 def composite(bg_bgr, fg_rgba, synth_camera_z, real_depth,
-              foreground_mask, tolerance_m=0.35, harmonizer=None):
+              foreground_mask, tolerance_m=0.35, harmonizer=None, opacity_strength=1.0):
     """Composite with real foreground occlusion and return diagnostics.
 
     Pixels in a real foreground mask are visible only when both depths are
@@ -111,6 +111,11 @@ def composite(bg_bgr, fg_rgba, synth_camera_z, real_depth,
     quality = {'applied':False}
     if harmonizer is not None:
         fg, quality = harmonizer.apply(bg, fg, (fg[:,:,3] > 8) & sd_ok & permitted, mask)
+    strength = float(opacity_strength)
+    if not np.isfinite(strength) or not 0.0 <= strength <= 2.0:
+        raise ValueError('目标不透明度强度须在 0 到 2 之间')
+    # Apply only to surface pixels, never to the transparent shadow catcher.
+    alpha[sd_ok] = np.clip(alpha[sd_ok] * strength, 0.0, 1.0)
     alpha *= permitted.astype(np.float32)
     a = alpha[:, :, None]
     out = fg[:, :, :3].astype(np.float32) * a + bg.astype(np.float32) * (1.0 - a)

@@ -1255,6 +1255,27 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {'ok':True,'countries':[{'code':x['alpha_2'],'name':x['name']} for x in data['3166-1']]})
             except Exception as e: return self._send(500, {'ok':False,'error':str(e)[:200]})
 
+        if u.path == '/api/taskclip/asset-model':
+            try:
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                import clip_task_api
+                uid = (q.get('uid') or [''])[0]
+                with open(clip_task_api.INDEX, encoding='utf8') as f: assets=json.load(f).get('assets', [])
+                asset=next((a for a in assets if a.get('uid')==uid), None)
+                if not asset or not os.path.isfile(asset.get('path') or ''):return self._send(404, {'error':'素材不存在'})
+                with open(asset['path'], 'rb') as f: data=f.read()
+                return self._send(200, data, 'model/gltf-binary')
+            except Exception as e:
+                return self._send(400, {'error':str(e)[:300]})
+
+        if u.path in ('/api/taskclip/batch-status','/api/taskclip/batch-list'):
+            try:
+                import obj_scene_batch as batch_api
+                result={'ok':True,'batches':batch_api.list_batches()} if u.path.endswith('batch-list') else batch_api.status((q.get('job') or [''])[0])
+                return self._send(200,result)
+            except FileNotFoundError:return self._send(404,{'ok':False,'error':'批量任务不存在'})
+            except Exception as e:return self._send(400,{'ok':False,'error':str(e)[:400]})
+
         if u.path in ('/api/taskclip/assets', '/api/taskclip/status', '/api/taskclip/frame', '/api/taskclip/list'):
             try:
                 import clip_task_api as _tc
@@ -1263,8 +1284,41 @@ class H(BaseHTTPRequestHandler):
                 job=(q.get('job') or [''])[0]
                 if u.path.endswith('/status'): return self._send(200, _tc.status(job))
                 return self._send(200, _tc.frame(job, int((q.get('index') or ['0'])[0])), 'image/jpeg')
+            except FileNotFoundError: return self._send(404, {'ok':False,'code':'task_not_found','error':'任务已删除或不存在'})
             except (ValueError, OSError, KeyError) as e: return self._send(400, {'ok':False,'error':str(e)[:300]})
             except Exception as e: return self._send(500, {'ok':False,'error':str(e)[:300]})
+
+        if u.path.startswith('/api/blendkit/'):
+            try:
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                import studio_blendkit as bk
+                if u.path.endswith('/search'): return self._send(200, bk.search((q.get('q') or [''])[0], (q.get('type') or ['model'])[0], (q.get('page') or ['1'])[0], (q.get('free') or ['0'])[0]=='1'))
+                if u.path.endswith('/tasks'): return self._send(200, bk.tasks())
+                task=(q.get('task') or [''])[0]
+                if u.path.endswith('/status'): return self._send(200, bk.status(task))
+                if u.path.endswith('/model') or u.path.endswith('/source'):
+                    state=bk.status(task)
+                    if state.get('state')!='completed': raise ValueError('素材尚未下载完成')
+                    path=bk.task_dir(task)/'source.glb' if u.path.endswith('/model') else bk.source_file(task)
+                    if u.path.endswith('/source'):
+                        import shutil as _bk_shutil
+                        self.send_response(200); self.send_header('Content-Type','application/octet-stream')
+                        self.send_header('Content-Disposition','attachment; filename="blendkit_'+state['asset_id']+path.suffix+'"')
+                        self.send_header('Content-Length',str(path.stat().st_size)); self.end_headers()
+                        with path.open('rb') as source: _bk_shutil.copyfileobj(source,self.wfile)
+                        return
+                    return self._send(200, path.read_bytes(), 'model/gltf-binary')
+                return self._send(404, {'ok':False,'error':'接口不存在'})
+            except ValueError as e: return self._send(400, {'ok':False,'error':str(e)[:300]})
+            except Exception: return self._send(502, {'ok':False,'error':'Blendkit 服务暂时不可用'})
+
+        if u.path == '/api/studio/v2/image3d-counts':
+            try:
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                import studio_image3d
+                return self._send(200, studio_image3d.task_counts())
+            except Exception as e:
+                return self._send(500, {'ok':False, 'error':str(e)[:300]})
 
         if u.path in ('/api/studio/v2/image3d-status', '/api/studio/v2/image3d-model'):
             try:
@@ -2848,11 +2902,14 @@ class H(BaseHTTPRequestHandler):
         # [STATIC] 前端依赖（tailwind / chart.js / tabler-icons）
         if u.path.startswith("/static/"):
             import mimetypes
-            name = os.path.basename(u.path[len("/static/"):])
-            if not re.fullmatch(r"[A-Za-z0-9_.\-]+", name):
+            name = u.path[len("/static/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_./\-]+", name) or any(part in (".","..","") for part in name.split("/")):
                 return self._send(403, {"error": "forbidden"})
             fp = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "static", name)
+            static_root=os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
+            if os.path.commonpath([static_root,os.path.realpath(fp)]) != static_root:
+                return self._send(403, {"error":"forbidden"})
             if not os.path.isfile(fp):
                 return self._send(404, {"error": "not found: " + name})
             ctype = mimetypes.guess_type(fp)[0] or "application/octet-stream"
@@ -3589,6 +3646,10 @@ class H(BaseHTTPRequestHandler):
                             _op = os.path.join(_oroot, _oc)
                             if not os.path.isdir(_op):
                                 continue
+                            # DYN-SPLIT: 这些是「可动目标」，已规范化进 canonical 索引，
+                            # 不再按静态障碍物展示（避免同一批模型出现两个入口）
+                            if _oc in ("pedestrian", "forklift", "wheelbarrow"):
+                                continue
                             _ol = []
                             for _m in sorted(os.listdir(_op)):
                                 _mp = os.path.join(_op, _m)
@@ -3894,6 +3955,34 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)[:300]})
 
+        if u.path == '/api/taskclip/input-info':
+            try:
+                import obj_scene_batch as batch_api
+                return self._send(200,batch_api.input_info(self._body().get('path')))
+            except Exception as e:return self._send(400,{'ok':False,'error':str(e)[:400]})
+
+        if u.path == '/api/taskclip/batch-start':
+            try:
+                import obj_scene_batch as batch_api
+                return self._send(200,batch_api.create(self._body()))
+            except Exception as e:return self._send(400,{'ok':False,'error':str(e)[:400]})
+
+        if u.path in ('/api/taskclip/scene','/api/taskclip/preflight','/api/taskclip/timeline','/api/taskclip/recommend','/api/taskclip/road-route'):
+            try:
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                from obj_scene_editor import scene, preflight
+                body=self._body()
+                if u.path.endswith('/scene'):return self._send(200, scene(body.get('path'),body.get('index',0)))
+                code="import sys,json;sys.path.insert(0,'/opt/ue5_synth/tools');sys.path.insert(0,'/opt/ue5_synth/dashboard');from obj_scene_editor import preflight;d=json.load(sys.stdin);\ntry: print(json.dumps(preflight(d.get('path'),d.get('placements'))))\nexcept Exception as e: print(json.dumps({'ok':False,'error':str(e)}))"
+                if u.path.endswith('/road-route'):code=code.replace('from obj_scene_editor import preflight','from obj_scene_editor import road_route as preflight')
+                if u.path.endswith('/recommend'):code=code.replace('from obj_scene_editor import preflight','from obj_scene_editor import recommend as preflight')
+                if u.path.endswith('/timeline'):code=code.replace('from obj_scene_editor import preflight','from obj_scene_editor import timeline as preflight')
+                result=subprocess.run(['/opt/ad_mining/venv/bin/python','-c',code], input=json.dumps(body), text=True, capture_output=True, timeout=180)
+                if result.returncode:raise ValueError(result.stderr[-400:] or '预检进程失败')
+                return self._send(200, json.loads(result.stdout.splitlines()[-1]))
+            except Exception as e:
+                return self._send(400, {'ok':False, 'error':str(e)[:400]})
+
         if u.path in ('/api/taskclip/inspect','/api/taskclip/start'):
             try:
                 import clip_task_api as _tc
@@ -3904,13 +3993,25 @@ class H(BaseHTTPRequestHandler):
             except (ValueError, OSError, KeyError) as e: return self._send(400, {'ok':False,'error':str(e)[:300]})
             except Exception as e: return self._send(500, {'ok':False,'error':str(e)[:300]})
 
-        if u.path == '/api/studio/v2/image3d-submit':
+        if u.path == '/api/blendkit/import':
+            try:
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                import studio_blendkit as bk
+                n=int(self.headers.get('Content-Length') or 0)
+                if not 0<n<4096: raise ValueError('参数大小无效')
+                return self._send(200, bk.submit(json.loads(self.rfile.read(n))))
+            except ValueError as e: return self._send(400, {'ok':False,'error':str(e)[:300]})
+            except Exception: return self._send(502, {'ok':False,'error':'无法创建下载任务'})
+
+        if u.path in ('/api/studio/v2/image3d-submit', '/api/studio/v2/image3d-preprocess'):
             try:
                 if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
                 import studio_image3d
                 n=int(self.headers.get('Content-Length') or 0)
                 if n <= 0 or n > 20*1024*1024: raise ValueError('图片为空或超过 20 MB')
-                return self._send(200, studio_image3d.submit(self.rfile.read(n)))
+                raw = self.rfile.read(n)
+                result = studio_image3d.preview_input(raw) if u.path.endswith('image3d-preprocess') else studio_image3d.submit(raw, preprocess=(q.get('preprocess') or ['0'])[0] == '1')
+                return self._send(200, result)
             except Exception as e:
                 return self._send(400, {'ok':False, 'error':str(e)[:500]})
 
@@ -4921,43 +5022,17 @@ class H(BaseHTTPRequestHandler):
                 return self._send(500, {"ok": False, "error": str(e)})
 
 
-        if u.path == "/api/tsr/job_delete":
+        if u.path in ('/api/task/delete', '/api/tsr/job_delete'):
             try:
                 body = self._body()
-                if not isinstance(body, dict):
-                    body = {}
-                job = str(body.get("job") or "").strip()
-                if not job:
-                    return self._send(400, {"error": "缺少 job"})
-
-                deleted = []
-                # 1) 检测结果
-                pj = "/tmp/prescreen_%s.json" % job
-                if os.path.isfile(pj):
-                    os.remove(pj)
-                    deleted.append("detect")
-                pj2 = "/tmp/prescreen_prog_%s.json" % job
-                if os.path.isfile(pj2):
-                    os.remove(pj2)
-                    deleted.append("progress")
-                td = "/tmp/prescreen_thumbs_%s" % job
-                if os.path.isdir(td):
-                    import shutil as _sh
-                    _sh.rmtree(td, ignore_errors=True)
-                    deleted.append("thumbs")
-
-                # 2) 产出目录
-                if body.get("delete_files"):
-                    for cand in (os.path.join(TSR_OUT_DIR, "walk_" + job),
-                                 os.path.join("/mnt/Data_Platform/zhj_datasim", job)):
-                        if os.path.isdir(cand):
-                            import shutil as _sh
-                            _sh.rmtree(cand, ignore_errors=True)
-                            deleted.append("dir:" + cand)
-
-                return self._send(200, {"ok": True, "deleted": deleted})
+                if not isinstance(body, dict): raise ValueError('参数无效')
+                if TOOLS_DIR not in sys.path: sys.path.insert(0, TOOLS_DIR)
+                from task_delete import delete_task
+                return self._send(200, delete_task(str(body.get('job') or ''), TSR_OUT_DIR))
+            except ValueError as e:
+                return self._send(409, {'ok':False, 'error':str(e)})
             except Exception as e:
-                return self._send(500, {"error": str(e)})
+                return self._send(500, {'ok':False, 'error':str(e)[:300]})
 
         if u.path == "/api/tsr/derive_sim":
           try:

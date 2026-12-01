@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "coordinate_frame": "canonical_blender_x_forward_z_up_metres",
+  "assets": {
+    "ext_b15836f0229c": {
+      "model_sha256": "c69823f7cd7f3104b2d07c710b74cfee8967fabb46e56b78a0830da8c892fc75",
+      "verified": "front/rear/side render and camera ray intersection",
+      "regions": [
+        {
+          "group": "head",
+          "center": [
+            0.62134,
+            0.0,
+            0.90276
+          ],
+          "half_size": [
+            0.058,
+            0.073,
+            0.08
+          ],
+          "normal": [
+            1,
+            0,
+            0
+          ],
+          "normal_dot_min": 0.65,
+          "color": [
+            1.0,
+            0.94,
+            0.82
+          ],
+          "strength": 9.0
+        },
+        {
+          "group": "tail",
+          "center": [
+            -0.94684,
+            0.0,
+            0.73123
+          ],
+          "half_size": [
+            0.053,
+            0.054,
+            0.068
+          ],
+          "normal": [
+            -1,
+            0,
+            0
+          ],
+          "normal_dot_min": 0.6,
+          "color": [
+            1.0,
+            0.003,
+            0.0005
+          ],
+          "strength": 3.4
+        }
+      ],
+      "head_spot": {
+        "power_w": 80,
+        "angle_deg": 65,
+        "blend": 0.65,
+        "down_deg": 6
+      },
+      "halo": {
+        "strength": 0.18,
+        "sigma_px_1080": 0.9
+      }
+    }
+  }
+}

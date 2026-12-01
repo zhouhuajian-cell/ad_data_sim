@@ -34,7 +34,12 @@ def main():
     if os.path.abspath(source) == os.path.abspath(output):
         raise ValueError('output must differ from source')
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.import_scene.gltf(filepath=source)
+    if source.endswith('.blend'):
+        sys.path.insert(0, os.path.dirname(__file__))
+        from blendkit_native import import_native
+        import_native(source)
+    else:
+        bpy.ops.import_scene.gltf(filepath=source)
     meshes = [x for x in bpy.context.scene.objects if x.type == 'MESH']
     if not meshes:
         raise ValueError('no mesh objects')
@@ -79,13 +84,25 @@ def main():
     for ob in meshes:
         ob.select_set(True)
     bpy.context.view_layer.objects.active = meshes[0]
+    native_output = ''
+    if source.endswith('.blend'):
+        native_output = os.path.splitext(output)[0] + '.blend'
+        bpy.ops.file.pack_all()
+        bpy.ops.wm.save_as_mainfile(filepath=native_output)
+        # The browser gets a lighter preview; the native render file above
+        # retains original textures. Geometry and dimensions are identical.
+        for image in bpy.data.images:
+            w, h = image.size
+            if max(w, h) > 2048:
+                ratio = 2048. / max(w, h)
+                image.scale(max(1, round(w*ratio)), max(1, round(h*ratio)))
     bpy.ops.export_scene.gltf(filepath=output, export_format='GLB',
                               use_selection=True, export_apply=True)
     with open(meta, 'w', encoding='utf-8') as f:
         json.dump({'source': source, 'path': output, 'yaw_fix_deg': yaw,
                    'target_length_m': target, 'scale_axis': axis, 'scale_factor': scale,
                    'scale_factors_xyz': scales, 'dimension_mode': 'independent' if len(args)==9 else 'proportional',
-                   'source_lwh': source_lwh,
+                   'native_path': native_output, 'source_lwh': source_lwh,
                    'lwh': [float(x) for x in hi-lo], 'min_z': float(lo.z),
                    'preview_only': True, 'training_eligible': False}, f, indent=2)
 

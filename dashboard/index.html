@@ -172,6 +172,10 @@ function MODTAG(k){ return window.__MODTAG_IMPL(k); }
 #gndClipTask{background:transparent!important;border:0!important;padding:0!important;margin:0!important}
 </style>
 </style>
+<script>
+window.__taskDetailUrl=function(job){if(/^(objtask_|gndtask_)/i.test(job||''))return '/api/taskclip/status?job='+encodeURIComponent(job);if(/^(obj_|gnd_)/i.test(job||''))return '/api/render/job?id='+encodeURIComponent(job);return window.__canQueryTsrJob(job)?'/api/tsr/job_detail?job='+encodeURIComponent(job):null;};
+window.__canQueryTsrJob=function(job){if(/^(objtask_|obj3d_|obj_|gndtask_|gnd_)/i.test(job||''))return false;var r=(window.__JOB_REG||{})[job]||{},m=String(r.module||(window.__JOB_MOD||{})[job]||'').toUpperCase();return m!=='OBJ'&&m!=='GND';};
+</script>
 </head>
 <body class="h-screen w-screen flex flex-col overflow-hidden text-[13px] select-none bg-darkBg">
 
@@ -248,7 +252,7 @@ function MODTAG(k){ return window.__MODTAG_IMPL(k); }
         <button data-nav="studio" class="nav-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border-radius:8px;text-align:left;font-size:13px;font-weight:500;transition:background .12s;background:transparent;color:#94a3b8">
           <i class="ti ti-cube-plus" style="flex:0 0 16px;width:16px;text-align:center;font-size:15px"></i>
           <span style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">素材工坊</span>
-          <span id="studioBadge" style="flex:0 0 auto;min-width:28px;text-align:center;font-size:10px;font-family:monospace;padding:1px 5px;border-radius:4px;background:#0d1117;color:#22D3EE">—</span>
+          <span id="studioBadge" style="flex:0 0 auto;min-width:18px;text-align:center;font-size:10px;padding:1px 5px;border-radius:8px;background:#238636;color:#fff">0</span>
         </button>
         <button data-nav="tasks" class="nav-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border-radius:8px;text-align:left;font-size:13px;font-weight:500;transition:background .12s;background:transparent;color:#94a3b8">
           <i class="ti ti-list-check" style="flex:0 0 16px;width:16px;text-align:center;font-size:15px"></i>
@@ -799,6 +803,17 @@ body:has(#view-library:not(.hidden)) #view-workbench, body:has(#view-library:not
             #studio3dPanel:fullscreen { background:#101720; padding:20px; overflow:auto; }
             #studio3dPanel:fullscreen model-viewer { height:calc(100vh - 95px)!important; }
           </style>
+          <details id="blendkitPanel" class="p-4 rounded-lg bg-panelBg border border-slate-700" open>
+            <summary class="text-sm font-semibold text-white cursor-pointer">Blendkit 在线素材</summary>
+            <div class="bk-toolbar"><select id="bkType" aria-label="素材类型"><option value="model">OBJ 三维模型</option><option value="material">PBR 材质</option><option value="hdr">HDRI 环境</option></select><input id="bkQuery" placeholder="搜索 car / truck / motorcycle…" aria-label="搜索素材"><label><input id="bkFree" type="checkbox" checked> 免费</label><button id="bkSearch" type="button">搜索</button><small id="bkConnection"></small></div>
+            <div id="bkMessage" role="status"></div><div id="bkResults"></div>
+            <div class="bk-actions"><button id="bkPrev" type="button" disabled>上一页</button><button id="bkNext" type="button" disabled>下一页</button></div>
+            <h3 class="mt-3">下载记录</h3><div id="bkTasks"></div>
+          </details>
+          <dialog id="bkPreviewDialog"><button id="bkClosePreview" type="button">关闭</button><h3 id="bkLargeTitle"></h3><img id="bkLargeImage" alt="素材大图"><p id="bkLargeInfo" style="white-space:pre-line"></p></dialog>
+          <style>
+          .bk-toolbar,.bk-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}.bk-toolbar input:not([type=checkbox]){flex:1;min-width:180px}.bk-toolbar input,.bk-toolbar select{background:#111923;border:1px solid #344257;border-radius:8px;padding:8px;color:#e2e8f0}.bk-toolbar button,.bk-actions button,.bk-task button,#bkClosePreview{background:#1f6feb;border:0;border-radius:8px;padding:8px 14px;color:white;cursor:pointer}.bk-actions button:disabled{opacity:.4;cursor:default}.bk-task a,.bk-actions a{color:#53c7ec}#bkResults{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}.bk-card{border:1px solid #2c3a4b;border-radius:10px;padding:10px;background:#111923;min-width:0}.bk-card img{width:100%;aspect-ratio:1;object-fit:contain;border-radius:6px;cursor:zoom-in}.bk-card strong,.bk-card small{display:block;overflow-wrap:anywhere}.bk-card small,#bkConnection,#bkMessage{color:#99acc1;font-size:13px}.bk-task{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #28384d}.bk-task span{min-width:180px;flex:1}.bk-task small{color:#a8b6c7;flex:2;min-width:180px}#bkPreviewDialog{background:#111923;color:#e2e8f0;border:1px solid #344257;border-radius:12px;width:min(850px,90vw);max-height:90vh;overflow:auto}#bkLargeImage{display:block;max-width:100%;max-height:65vh;margin:auto}#bkPreviewDialog::backdrop{background:#000b}
+          </style>
           <div id="studioObj" role="tabpanel" aria-labelledby="studioTabObj" class="space-y-4">
           <div class="p-3 rounded-lg bg-panelBg border border-slate-700">
             <h3 class="text-sm font-semibold text-white">OBJ 三维素材</h3>
@@ -809,7 +824,10 @@ body:has(#view-library:not(.hidden)) #view-workbench, body:has(#view-library:not
             <div class="text-sm text-white font-semibold">照片生成 3D · 本地混元</div>
             <p class="text-xs text-slate-400">上传主体完整的照片；生成后请检查材质与真实尺寸。</p>
             <input id="studioPhoto" type="file" accept="image/png,image/jpeg,image/webp" class="text-xs text-slate-300">
+            <label style="display:inline-flex;gap:6px;align-items:center;color:#cbd5e1;font-size:12px;margin:0 8px"><input id="studioUsePreprocess" type="checkbox">使用预处理结果</label>
+            <button id="studioPreprocessPreview" type="button" class="px-4 py-2 rounded bg-panelBg border border-slate-600 text-white text-xs">预处理预览</button>
             <button id="studioGenerate" class="px-4 py-2 rounded bg-cyan text-slate-900 text-xs">生成 3D 模型</button>
+            <div id="studioPreprocessResult" style="display:none;margin-top:10px"><img id="studioPreprocessImg" alt="预处理效果" style="max-width:320px;max-height:260px;background:repeating-conic-gradient(#384252 0% 25%,#202938 0% 50%) 0 0 / 16px 16px;object-fit:contain"><div id="studioPreprocessInfo" style="margin-top:6px;color:#d3ae62;font-size:12px"></div></div>
             <div id="studioGenerateStatus" class="text-xs text-slate-400"></div>
           </details>
           <!-- 上传区 -->
@@ -2290,6 +2308,17 @@ msg;
           lenVal.textContent = this.value + ' m';
         };
 
+        window.addEventListener('studio-blendkit-import', function(event){
+          var d=event.detail; _task=d.studio_task; invalidatePreview();
+          if(d.suggested_class && Array.from(clsSel.options).some(function(o){return o.value===d.suggested_class;})){clsSel.value=d.suggested_class;clsSel.dispatchEvent(new Event('change'));}
+          var dims=d.source_dimensions||[];if(dims[1]>dims[0]*1.2 && ['car','truck','van','motorcycle','bus'].indexOf(clsSel.value)>=0){yawEl.value=90;yawVal.textContent='90°';}
+          _curUid='blendkit_'+d.asset_id.slice(0,12); uidEl.value=_curUid;
+          dimInputs.forEach(function(el){el.value='';}); params.style.display='block';
+          document.getElementById('stuSource').value=d.source_url||'';document.getElementById('stuLicense').value=d.license||'';
+          if(viewer){viewerPanel.style.display='block';viewer.src=d.model_url;viewerStatus.textContent='原生模型已保留，请确认类别、朝向和米制尺寸';}
+          setStatus('已载入 '+d.source_name+'，请设置类别、朝向和尺寸后应用预览');
+        });
+
         // 上传
         function upload(file){
           if (!file) return;
@@ -2325,23 +2354,54 @@ msg;
         drop.onclick = function(){ fileIn.click(); };
         fileIn.onchange = function(){ upload(this.files[0]); };
         var photo=document.getElementById('studioPhoto'), gen=document.getElementById('studioGenerate'), genStatus=document.getElementById('studioGenerateStatus');
+        var ppBtn=document.getElementById('studioPreprocessPreview');
+        ppBtn.onclick=function(){
+          if(!photo.files[0]){genStatus.textContent='请先选择图片';return;}
+          ppBtn.disabled=true;genStatus.textContent='正在预处理…';
+          fetch('/api/studio/v2/image3d-preprocess',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:photo.files[0]})
+          .then(function(r){return r.json()}).then(function(d){
+            if(!d.ok)throw Error(d.error||'预处理失败');
+            document.getElementById('studioPreprocessImg').src='data:image/png;base64,'+d.png_base64;
+            document.getElementById('studioPreprocessResult').style.display='block';
+            var info=d.preprocess||{};
+            document.getElementById('studioPreprocessInfo').textContent=({existing_alpha:'保留原有透明通道',white_background:'近纯白背景处理',unchanged:'保留原图'}[info.mode]||'')+'。'+(info.warnings||[]).join(' ');
+            genStatus.textContent='请检查边缘和细小部件后，再生成模型。';
+          }).catch(function(e){genStatus.textContent='预处理失败：'+e.message}).finally(function(){ppBtn.disabled=false});
+        };
+        photo.addEventListener('change',function(){document.getElementById('studioPreprocessResult').style.display='none';});
+        var studioPollTimer = null;
+        function pollStudioTask(task){
+          if(studioPollTimer) clearTimeout(studioPollTimer);
+          gen.disabled=true;
+          fetch('/api/studio/v2/image3d-status?task='+encodeURIComponent(task), {cache:'no-store'})
+          .then(function(r){if(!r.ok) throw Error('状态请求失败'); return r.json();})
+          .then(function(st){
+            if(!st.ok) throw Error(st.error||'查询失败');
+            window.__studioGenerating = (st.state !== 'completed' && st.state !== 'failed');
+            if(st.state==='failed'){
+              localStorage.removeItem('psim.studio.image3d.task');
+              genStatus.textContent='生成失败：'+(st.error||'请查看任务日志');gen.disabled=false;return;
+            }
+            if(st.state!=='completed'){
+              genStatus.textContent=st.state==='queued'?'排队中…':({geometry:'正在生成几何…',texture:'正在生成 PBR 贴图…',packaging:'正在打包并检查模型…'}[st.stage]||'正在生成模型…');
+              studioPollTimer=setTimeout(function(){pollStudioTask(task)},2000);return;
+            }
+            genStatus.textContent='模型已生成，正在加载…';
+            return fetch('/api/studio/v2/image3d-model?task='+encodeURIComponent(task))
+              .then(function(r){if(!r.ok) throw Error('读取模型失败');return r.blob()})
+              .then(function(blob){upload(new File([blob],'hunyuan_'+task.slice(0,8)+'.glb',{type:'model/gltf-binary'})); localStorage.removeItem('psim.studio.image3d.task');gen.disabled=false;genStatus.textContent='模型已生成，请检查朝向和尺寸。';});
+          }).catch(function(e){genStatus.textContent='状态暂时不可用，正在重试：'+e.message;studioPollTimer=setTimeout(function(){pollStudioTask(task)},5000);});
+        }
         gen.onclick=function(){
-          if (!photo.files[0]) { genStatus.textContent='请先选择图片'; return; }
-          gen.disabled=true; genStatus.textContent='正在提交，任务将排队运行…';
-          fetch('/api/studio/v2/image3d-submit',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:photo.files[0]})
+          if(!photo.files[0]){genStatus.textContent='请先选择图片';return;}
+          gen.disabled=true;genStatus.textContent='正在提交…';
+          fetch('/api/studio/v2/image3d-submit?preprocess='+(document.getElementById('studioUsePreprocess').checked?'1':'0'),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:photo.files[0]})
           .then(function(r){return r.json()}).then(function(d){
             if(!d.ok) throw Error(d.error||'提交失败');
-            var task=d.task;
-            function poll(){ fetch('/api/studio/v2/image3d-status?task='+encodeURIComponent(task)).then(function(r){return r.json()}).then(function(s){
-              if(!s.ok) throw Error(s.error||'查询失败');
-              if(s.state==='failed') throw Error(s.error||'生成失败');
-              if(s.state!=='completed'){genStatus.textContent=s.state==='queued'?'排队中…':({geometry:'正在生成几何…',texture:'正在生成 PBR 贴图…',packaging:'正在打包并检查模型…'}[s.stage]||'正在生成模型…');setTimeout(poll,2000);return;}
-              genStatus.textContent='PBR 模型已生成，正在加载。'+(s.opaque_input?'图片未检测到透明背景，背景可能被重建。':'')+'请检查背面、朝向和尺寸。';
-              return fetch('/api/studio/v2/image3d-model?task='+encodeURIComponent(task)).then(function(r){if(!r.ok) throw Error('读取模型失败');return r.blob()}).then(function(b){upload(new File([b],'hunyuan_'+task.slice(0,8)+'.glb',{type:'model/gltf-binary'})); gen.disabled=false;});
-            }).catch(function(e){genStatus.textContent='生成失败：'+e.message;gen.disabled=false;}); }
-            poll();
-          }).catch(function(e){genStatus.textContent='生成失败：'+e.message;gen.disabled=false;});
+            localStorage.setItem('psim.studio.image3d.task',d.task);window.__studioGenerating=true;pollStudioTask(d.task);
+          }).catch(function(e){genStatus.textContent='提交失败：'+e.message;gen.disabled=false;});
         };
+        try { var resumeStudio=localStorage.getItem('psim.studio.image3d.task'); if(resumeStudio) pollStudioTask(resumeStudio); } catch(e){}
         drop.ondragover = function(e){ e.preventDefault();
           this.style.borderColor = '#22D3EE'; };
         drop.ondragleave = function(){ this.style.borderColor = ''; };
@@ -3309,6 +3369,7 @@ pipe = SignRealismPipeline(cfg)`;
   });
 
   async function loadResult(job){
+    if(!window.__canQueryTsrJob(job))return [];
     var loadSeq=window.__tsrLoadSequence=(window.__tsrLoadSequence||0)+1;
     R.job = job;
     if(job){
@@ -8249,6 +8310,8 @@ pipe = SignRealismPipeline(cfg)`;
       var v = await r.json();
       if(showSeq!==window.__clipShowSeq)return;
       if (!v.ok) throw new Error(v.error || '查询失败');
+      if(v.state==='failed' && !v.done)throw new Error(v.error || '该任务未生成可播放的仿真结果');
+      if(v.state==='running' && !v.done)throw new Error('任务仍在排队或渲染，首帧生成后再查看');
       var batch = v.batch || '', clip = v.clip || '';
       if (!batch) throw new Error('该任务缺少批次信息');
 
@@ -9198,8 +9261,9 @@ pipe = SignRealismPipeline(cfg)`;
 
   /* 从服务端拉每个任务的详情 */
   async function fetchDetail(job){
+    var detailUrl=window.__taskDetailUrl(job);if(!detailUrl)return null;
     try {
-      var r = await fetch('/api/tsr/job_detail?job=' + encodeURIComponent(job),
+      var r = await fetch(detailUrl,
                           {cache: 'no-store'});
       if (!r.ok) return null;
       return await r.json();
@@ -9736,9 +9800,10 @@ pipe = SignRealismPipeline(cfg)`;
     var dot = $('navTaskDot');
     if (!nav || !dot) return;
 
-    var T = window.__TASK_ALL || {};
+    var T = Object.assign({},window.__JOB_REG || {},window.__TASK_ALL || {});
     var keys = Object.keys(T);
-    var running = keys.filter(k => T[k].phase === 'running' || T[k].phase === 'scan').length;
+    var progress=window.__PROG_CACHE||{};
+    var running = keys.filter(k => ['running','scan','queued','rendering'].indexOf((progress[k]||{}).phase || T[k].phase)>=0).length;
 
     // 找或创建数字徽标
     var badge = $('navTaskCount');
@@ -10307,8 +10372,9 @@ pipe = SignRealismPipeline(cfg)`;
 
     var details = {};
     for (var i = 0; i < keys.length; i++) {
+      var detailUrl=window.__taskDetailUrl(keys[i]);if(!detailUrl)continue;
       try {
-        var r = await fetch('/api/tsr/job_detail?job=' + encodeURIComponent(keys[i]), {cache:'no-store'});
+        var r = await fetch(detailUrl, {cache:'no-store'});
         if (r.ok) details[keys[i]] = await r.json();
       } catch(e) {}
     }
@@ -10321,7 +10387,7 @@ pipe = SignRealismPipeline(cfg)`;
         '<span>任务记录</span>' +
         '<span class="tf-count">共 ' + keys.length + ' 个</span>' +
         '<span style="flex:1"></span>' +
-        '<button class="tfClear">清空</button></div>' +
+        '</div>' +
       '<table><thead><colgroup>' +
           '<col style="width:4%"><col style="width:4%"><col style="width:11%">' +
           '<col style="width:7%"><col style="width:6.5%"><col style="width:8%">' +
@@ -10366,25 +10432,10 @@ pipe = SignRealismPipeline(cfg)`;
         }, 250);
       };
     });
-    Array.prototype.forEach.call(box.querySelectorAll('.tfDel'), function(b){
-      b.onclick = function(e){
-        e.preventDefault(); e.stopPropagation();
-        if (!confirm('删除任务 ' + b.dataset.job + ' ？')) return;
-        delete window.__JOB_REG[b.dataset.job];
-        try { localStorage.setItem('psim.jobs', JSON.stringify(window.__JOB_REG)); } catch(err) {}
-        box.__h = '';
-        render();
-      };
-    });
-    var clr = box.querySelector('.tfClear');
-    if (clr) clr.onclick = function(e){
-      e.stopPropagation();
-      if (!confirm('清空所有任务记录？')) return;
-      window.__JOB_REG = {};
-      try { localStorage.removeItem('psim.jobs'); } catch(err) {}
-      box.__h = '';
-      render();
-    };
+    Array.prototype.forEach.call(box.querySelectorAll('.tfDel'),function(b){b.onclick=async function(e){
+      e.preventDefault();e.stopPropagation();if(!confirm('永久删除该任务及服务器产出？原始数据不删除。'))return;
+      b.disabled=true;try{await window.__deleteServerTask(b.dataset.job);box.__h='';render();}catch(err){alert(err.message);b.disabled=false;}
+    };});
   }
 
   var st = document.createElement('style');
@@ -10710,10 +10761,11 @@ pipe = SignRealismPipeline(cfg)`;
     var page = keys.slice(PAGE.p*PAGE.size, (PAGE.p+1)*PAGE.size);
     var D = {};
     await Promise.all(page.map(async function(key){
+      var detailUrl=window.__taskDetailUrl(key);if(!detailUrl)return;
       try {
         var cache=window.__taskDetailCache||(window.__taskDetailCache=new Map()),hit=cache.get(key);
         if(hit&&Date.now()-hit.time<30000){D[key]=hit.data;return;}
-        var r=await fetch('/api/tsr/job_detail?job='+encodeURIComponent(key),{cache:'no-store'});
+        var r=await fetch(detailUrl,{cache:'no-store'});
         if(r.ok){var data=await r.json();D[key]=data;cache.set(key,{time:Date.now(),data:data});if(cache.size>100)cache.delete(cache.keys().next().value);}
       }catch(e){}
     }));
@@ -10774,7 +10826,7 @@ pipe = SignRealismPipeline(cfg)`;
         '<span class="jt-title">\u4efb\u52a1\u8bb0\u5f55</span>' +
         '<span class="jt-count">\u5171 '+keys.length+' \u4e2a</span>' +
         '<span class="jt-sp"></span>' +
-        '<button class="jt-clear">清除本模块记录</button>' +
+
       '</div>' +
       '<table>' +
         '<colgroup>' +
@@ -10852,22 +10904,14 @@ pipe = SignRealismPipeline(cfg)`;
     });
     Array.prototype.forEach.call(box.querySelectorAll('.jt-error'),function(b){b.onclick=function(){var id=b.dataset.job,p=(window.__PROG_CACHE||{})[id]||{},t=(window.__JOB_REG||{})[id]||{};alert('任务：'+id+'\n失败原因：'+(p.error||t.error||'未记录详细原因，请查看任务日志'));};});
     Array.prototype.forEach.call(box.querySelectorAll('.jt-del'), function(b){
-      b.onclick = function(e){
+      b.onclick=async function(e){
         e.preventDefault(); e.stopPropagation();
-        if (!confirm('\u5220\u9664\u8be5\u4efb\u52a1\u8bb0\u5f55\u3002\u786e\u5b9a\uff1f')) return;
-        delete window.__JOB_REG[b.dataset.job];
-        try { localStorage.setItem('psim.jobs', JSON.stringify(window.__JOB_REG)); } catch(x) {}
-        render();
+        if(!confirm('永久删除该任务及服务器产出？原始数据不删除。'))return;
+        b.disabled=true;
+        try{await window.__deleteServerTask(b.dataset.job);render();}
+        catch(err){alert(err.message);b.disabled=false;}
       };
     });
-    var clr = box.querySelector('.jt-clear');
-    if (clr) clr.onclick = function(e){
-      e.preventDefault(); e.stopPropagation();
-      if (!confirm('清除当前模块的任务记录？不会删除产出文件。')) return;
-      keys.forEach(function(key){delete window.__JOB_REG[key];});
-      try { localStorage.setItem('psim.jobs', JSON.stringify(window.__JOB_REG)); } catch(x) {}
-      render();
-    };
     Array.prototype.forEach.call(bar.querySelectorAll('.jt-pg'), function(b){
       b.onclick = function(e){
         e.preventDefault(); e.stopPropagation();
@@ -11510,6 +11554,7 @@ pipe = SignRealismPipeline(cfg)`;
     lb.innerHTML = '';
 
     try {
+      if(!window.__canQueryTsrJob(job))return;
       var r = await fetch('/api/tsr/job_detail?job=' + encodeURIComponent(job),
                           {cache:'no-store'});
       var d = await r.json();
@@ -13709,6 +13754,8 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       return;
     }
 
+    if(side==='orig')window.dispatchEvent(new CustomEvent('obj-clip-info',{detail:{container:document.getElementById('cpOrigWrap')||wrap,module:P.module,frame:f,index:P.idx,total:P.frames.length,clip:P.clip,context:'workbench'}}));
+
     // CV-REPARENT: cpCv 在 flex 容器里会被压缩，重建挂到 wrap 上
     if (cvId === 'cpCv' && cv.parentElement &&
         cv.parentElement.id !== 'cpOrigWrap') {
@@ -13988,6 +14035,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       var b3 = o.box3d || {};
       var txt = o.class + ' ' +
                 (b3.x !== undefined ? b3.x.toFixed(1) + 'm' : '');
+      if(window.__objBoxLabel&&P.module==='obj')txt=window.__objBoxLabel(o,(b[2]-b[0])*cv.getBoundingClientRect().width/Math.max(1,cv.width)>70);
       ctx.font = 'bold ' + Math.max(14, cv.width / 90) + 'px monospace';
       var tw = ctx.measureText(txt).width;
       ctx.fillStyle = col;
@@ -14118,12 +14166,11 @@ LatestRequest.prototype.run = async function(fetcher, apply){
   /* ---------- 播放控制 ---------- */
   function clipFrameURLs(f){
     var stamp = (P.loaded && P.loaded.t) || 0;
-    var original = f.orig + '&max=1280&t=' + stamp;
-    var sim;
-    if (P.simOverride && P.simOverride.onlyStem && f.stem !== P.simOverride.onlyStem) sim = original;
-    else if (P.simOverride) sim = '/api/render_job_image?job=' + encodeURIComponent(P.simOverride.job) +
-      '&name=' + encodeURIComponent(f.stem) + P.simOverride.suffix + '&max=1280&t=' + P.simOverride.t;
-    else sim = f.sim + '&max=1280&t=' + stamp;
+    function quality(url, t){var u=new URL(url,location.origin);u.searchParams.set('max','1920');u.searchParams.set('t',String(t));return u.pathname+u.search;}
+    var original=quality(f.orig,stamp),sim;
+    if(P.simOverride && P.simOverride.onlyStem && f.stem!==P.simOverride.onlyStem)sim=original;
+    else if(P.simOverride)sim=quality('/api/render_job_image?job='+encodeURIComponent(P.simOverride.job)+'&name='+encodeURIComponent(f.stem)+P.simOverride.suffix,P.simOverride.t);
+    else sim=quality(f.sim,stamp);
     return {orig:original,sim:sim};
   }
   function showFrame(i){
@@ -14161,7 +14208,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
               .then(function(r){ if (!r.ok) throw new Error('annotation HTTP ' + r.status); return r.json(); })
               .then(function(a){
                 if (P.frames[frameIndex] !== frameRef || !a || a.frame !== frameRef.stem) return;
-                frameRef.objects = Array.isArray(a.objects) ? a.objects : [];
+                frameRef.objects = Array.isArray(a.objects) ? a.objects : [];frameRef.telemetry=a.telemetry||null;
                 if (a.width && a.height) { frameRef.width = a.width; frameRef.height = a.height; }
                 frameRef.frame_status = a.frame_status || '';
                 frameRef.original_geometry = a.original_geometry || 'unavailable';
@@ -14197,7 +14244,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
             var supplied = (a && Array.isArray(a.objects)) ? a.objects : [];
             var real = supplied.filter(function(o){ return o.source === 'real'; });
             if (!real.length) real = (frameRef.objects || []).filter(function(o){ return o.source === 'real'; });
-            frameRef.objects = real.concat(supplied.filter(function(o){ return o.source === 'synthetic'; }));
+            frameRef.telemetry=a.telemetry||null;frameRef.objects = real.concat(supplied.filter(function(o){ return o.source === 'synthetic'; }));
             if (a && a.width && a.height) { frameRef.width = a.width; frameRef.height = a.height; }
             frameRef.__simAnnJob = job;
             frameRef.__enrichedJob = job;
@@ -14379,7 +14426,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       .then(function(r){ if (!r.ok) throw new Error('annotation HTTP ' + r.status); return r.json(); })
       .then(function(a){
         if (P.frames !== sourceFrames || (P.simOverride && P.simOverride.job !== job) || !a || a.frame !== f.stem || !Array.isArray(a.objects) || !a.width || !a.height) return false;
-        f.objects = a.objects; f.width = a.width; f.height = a.height;
+        f.telemetry=a.telemetry||null;f.objects = a.objects; f.width = a.width; f.height = a.height;
         f.frame_status = a.frame_status || ''; f.original_geometry = a.original_geometry || 'unavailable';
         f.__needsRawProjection = true; f.__enrichedJob = job; f.__simAnnJob = job;
         return true;
@@ -14650,7 +14697,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       if(P.module!==module)return;
       var reg=window.__JOB_REG||{}, old=selected||(P.simOverride&&P.simOverride.job)||'';
       select.replaceChildren();var placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='选择任务';select.appendChild(placeholder);
-      (d.tasks||[]).filter(function(t){return !!reg[t.job]}).forEach(function(t){var o=document.createElement('option');o.value=t.job;o.textContent=t.job+' · '+t.done+'/'+t.frames;select.appendChild(o)});
+      (d.tasks||[]).filter(function(t){return !!reg[t.job]}).forEach(function(t){var o=document.createElement('option');o.value=t.job;o.textContent=t.job+' · '+t.done+'/'+t.frames+(t.state==='failed'?' · 失败':'');o.disabled=!t.done;select.appendChild(o)});
       if(Array.from(select.options).some(function(o){return o.value===old}))select.value=old;
     }catch(e){console.warn('[CLIP-TASKS]',e)}
   }
@@ -14743,7 +14790,14 @@ LatestRequest.prototype.run = async function(fetcher, apply){
   }
 
   // 切换仿真图源到参数化 job 目录
-  window.__setSimSource = function(job, module, onlyStem){
+  window.__setSimSource = async function(job, module, onlyStem){
+    var sourceSeq=window.__simSourceSeq=(window.__simSourceSeq||0)+1;
+    if(/^(obj|gnd)task_/.test(job)){
+      try{var sr=await fetch('/api/taskclip/status?job='+encodeURIComponent(job),{cache:'no-store'}),sv=await sr.json();
+        if(sourceSeq!==window.__simSourceSeq)return;
+        if(!sr.ok||!sv.ok||!sv.done){if(P.simOverride&&P.simOverride.job===job)P.simOverride=null;alert(sv.error||'任务尚未产出可播放图像，请稍后从任务记录查看');return;}
+      }catch(e){alert('任务状态查询失败：'+e.message);return;}
+    }
     // SUF-FIX-OBJ: obj_params 实际输出 _obj.jpg（render_obj_params.py）
     //   gnd_params   → frames/*_sim.jpg
     //   obj_params   → 根目录 *_obj.jpg
@@ -14844,6 +14898,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       dist_max: 28,       // 最远距离
       lat: 3.0,           // 横向范围 ±米
       scale: 1.0,         // 尺寸倍率
+      opacity_strength: 1.5, // 只调整目标，不改变阴影
       shadow: 0.35,       // 阴影强度
       occlusion: true,    // 遮挡处理
       harmonize: true,    // 可见车体轻度色彩融合
@@ -15175,6 +15230,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
           '</div>' +
         '</div>' +
         '<div style="color:#8B95A5;font-size:10px;margin-bottom:6px">数量：1（全片段预览）</div>' +
+        slider('opacity_strength', '目标不透明度强度', 'obj', 0.5, 2.0, 0.05, '', function(v){ return Math.round(v*100)+'%'; }) +
         slider('dist_min', '最近距离', 'obj', 4, 40, 1, 'm',
                function(v){ return v + 'm'; }) +
         slider('dist_max', '最远距离', 'obj', 8, 80, 2, 'm',
@@ -16542,10 +16598,10 @@ LatestRequest.prototype.run = async function(fetcher, apply){
     if (!P.simOverride) {
       return P.frames.map(function(f){
         var c = Object.assign({}, f);
-        c.orig = (f.orig || '').replace(/max=\d+/, 'max=1280');
+        c.orig = (f.orig || '').replace(/max=\d+/, 'max=1920');
         c.sim = (f.sim || '').replace(/max=\d+/, 'max=1920');
-        if (c.orig.indexOf('max=') < 0) c.orig += '&max=1280';
-        if (c.sim.indexOf('max=') < 0) c.sim += '&max=1280';
+        if (c.orig.indexOf('max=') < 0) c.orig += '&max=1920';
+        if (c.sim.indexOf('max=') < 0) c.sim += '&max=1920';
         return c;
       });
     }
@@ -16562,7 +16618,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
       }
       copy.sim = '/api/render_job_image?job=' + encodeURIComponent(P.simOverride.job) +
                  '&name=' + encodeURIComponent(f.stem) + P.simOverride.suffix +
-                 '&max=1280&t=' + encodeURIComponent(P.simOverride.t);
+                 '&max=1920&t=' + encodeURIComponent(P.simOverride.t);
       return copy;
     });
   }
@@ -16657,7 +16713,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
                 itemRef.__needsRawProjection = /^(objtask_|obj3d_)/.test(job);
                 itemRef.__simAnnJob = job;
                 itemRef.__enrichedJob = job;
-                if (Array.isArray(a.objects)) itemRef.objects = a.objects;
+                itemRef.telemetry=a.telemetry||null;if (Array.isArray(a.objects)) itemRef.objects = a.objects;
                 if (FS.open && FS.idx === index) drawFsBbox(index);
               }).catch(function(e){ console.warn('[FULLSCREEN-ANNOTATION]', e); })
               .finally(function(){ delete _fsAnnotationPending[key]; });
@@ -16665,6 +16721,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
         }
       } catch(e){ console.warn('[FULLSCREEN-ANNOTATION-URL]', e); }
     }
+    var hudImage=$('fsImgL');if(hudImage&&hudImage.complete&&hudImage.naturalWidth&&(!hudImage.currentSrc||hudImage.currentSrc===hudImage.src))window.dispatchEvent(new CustomEvent('obj-clip-info',{detail:{container:$('fsCanvasL'),module:FS.module,frame:f,index:idx,total:fs.length,clip:(window.__clipPlayer||{}).clip,context:'fullscreen'}}));
     var show = FS.showBbox !== false;
     // FS-SCALE-HOIST: 标注尺寸只算一次（左右共用）
     var _fW0 = f.width || 0, _fH0 = f.height || 0;
@@ -16766,6 +16823,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
         var b3 = o.box3d || {};
         var _cls = o['class'] || o.cls || 'obj';
         var txt = _cls + (b3.x != null ? (' ' + b3.x.toFixed(1) + 'm') : '');
+        if(window.__objBoxLabel&&FS.module==='obj')txt=window.__objBoxLabel(o,(b[2]-b[0])*cv.getBoundingClientRect().width/Math.max(1,cv.width)>70);
         // FONT-ZOOM-INVARIANT: 字号按 zoom 反向补偿，视觉大小恒定
         var _z = (FS.zoom && FS.zoom > 0.05) ? FS.zoom : 1;
         var fsz = Math.max(13, W / 110) / _z;
@@ -17352,17 +17410,26 @@ window.ThumbDropdown = function(container, opts){
 
   container.appendChild(btn);
   container.appendChild(pop);
+  var search = document.createElement('input');
+  search.type = 'search'; search.placeholder = '搜索名称、类别或编号';
+  search.style.cssText = 'position:sticky;top:0;z-index:1;width:100%;padding:9px;background:#111b2b;color:#fff;border:1px solid #334155';
+  var results = document.createElement('div');
+  pop.appendChild(search); pop.appendChild(results);
+  search.onclick = function(e){e.stopPropagation();};
+  search.oninput = paint;
 
   function paint(){
-    pop.innerHTML = '';
-    if (!items.length) {
+    results.innerHTML = '';
+    var q = search.value.trim().toLowerCase();
+    var visible = items.filter(function(it){return [it.label,it.value,it.sub].join(' ').toLowerCase().indexOf(q)>=0;});
+    if (!visible.length) {
       var e = document.createElement('div');
       e.style.cssText = 'padding:12px;color:#5c6675;font-size:12px';
       e.textContent = '无可选项';
-      pop.appendChild(e);
+      results.appendChild(e);
       return;
     }
-    items.forEach(function(it){
+    visible.forEach(function(it){
       var row = document.createElement('div');
       row.setAttribute('data-v', it.value);
       row.style.cssText =
@@ -17405,7 +17472,7 @@ window.ThumbDropdown = function(container, opts){
         select(it);
         toggle(false);
       };
-      pop.appendChild(row);
+      results.appendChild(row);
     });
   }
 
@@ -17421,7 +17488,7 @@ window.ThumbDropdown = function(container, opts){
   function toggle(force){
     open = (force === undefined) ? !open : force;
     pop.style.display = open ? 'block' : 'none';
-    if (open) paint();
+    if (open) { search.value=""; paint(); setTimeout(function(){search.focus();},0); }
   }
 
   btn.onclick = function(e){ e.stopPropagation(); toggle(); };
@@ -17667,33 +17734,35 @@ function el(tag,attrs,text){var e=document.createElement(tag);Object.keys(attrs|
 function build(){
  var host=$('modPanel');if(!host||$('objClipTask'))return;
  var panel=el('div',{id:'objClipTask'});
- panel.innerHTML='<div class="clip-task-head">OBJ 真实片段仿真</div><p class="clip-task-help">填写一个已解析片段目录，检查后选择 3D 素材与轨迹。提交后渲染整个 clip，输出逐帧图像及 3D 标注。</p>'+
- '<label class="clip-task-label">解析数据片段路径<input id="objClipPath" placeholder="\\\\192.168.20.206\\done_data_new\\...\\片段目录"></label>'+
+ panel.innerHTML='<div class="clip-task-head">OBJ 真实片段仿真</div><p class="clip-task-help">支持单clip或多clip目录；全部clip沿用下方设置，独立计算并渲染整段，输出逐帧图像与3D标注。</p>'+
+ '<label class="clip-task-label">解析数据路径<input id="objClipPath" placeholder="\\\\192.168.20.206\\done_data_new\\...\\片段目录"></label>'+
  '<div class="clip-task-grid"><label class="clip-task-label">国家 / 地区 <input id="objClipCountry" list="countryCodeOptions" maxlength="2" placeholder="必填：选择或输入国家代码"></label>'+
- '<label class="clip-task-label">世界轨迹<select id="objClipMotion"><option value="random">每个目标随机直行 / 左转 / 右转</option><option value="follow_road">沿自车行驶轨迹规划</option><option value="straight">直线行驶（单目标）</option><option value="turn">平滑左转弯（单目标）</option><option value="right">平滑右转弯（单目标）</option></select></label></div>'+
- '<div class="clip-task-grid"><label class="clip-task-label">素材选择<select id="objClipAssetMode"><option value="random">随机选择素材</option><option value="manual">指定单个素材</option></select></label><label class="clip-task-label">目标数量<select id="objClipCount"><option value="3">3 个</option><option value="2">2 个</option><option value="1">1 个</option></select></label></div>'+
+ '<label class="clip-task-label">世界轨迹<select id="objClipMotion"><option value="random">每个目标随机直行 / 左转 / 右转</option><option value="follow_road">沿自车行驶轨迹规划</option><option value="straight">直线行驶（单目标）</option><option value="turn">平滑左转弯（单目标）</option><option value="right">平滑右转弯（单目标）</option><option value="cross_lr">横穿：左向右</option><option value="cross_rl">横穿：右向左</option></select></label></div>'+
+ '<div class="clip-task-grid"><label class="clip-task-label">素材选择<select id="objClipAssetMode"><option value="random">随机选择素材</option><option value="manual">指定单个素材</option><option value="placements">多素材场景摆放</option></select></label><label class="clip-task-label">目标数量<select id="objClipCount"><option value="3">3 个</option><option value="2">2 个</option><option value="1">1 个</option></select></label></div>'+
+ '<label class="clip-task-label">目标不透明度强度（100% 为原始效果）<input id="objClipOpacity" type="number" min="0.5" max="2" step="0.05" value="1.5"></label>'+
  '<label class="clip-task-label"><input id="objClipOncoming" type="checkbox"> 随机包含对向行驶（需人工核实对向车道）</label>'+
   // OBJ-USE-THUMB-DD: 3D 素材用缩略图下拉
   '<div id="objClipManual" class="clip-task-label" style="margin-top:14px;display:none">指定 3D 素材'+
   '<div id="objClipAssetDD"></div>'+
   '<input id="objClipAsset" type="hidden" value="">'+
   '</div>'+
- '<div class="clip-task-actions"><button id="objClipCheck" type="button">检查数据</button><button id="objClipStart" type="button">渲染整个 Clip</button><span id="objClipMsg" role="status"></span></div>'+
+ '<div id="objPlacementEditor" style="display:none"></div>'+
+ '<div class="clip-task-actions"><button id="objClipCheck" type="button">检查数据</button><button id="objClipStart" type="button">开始渲染</button><span id="objClipMsg" role="status"></span></div>'+
  '<div class="clip-task-help">橙色线框为合成目标 3D 框；绿色为真实目标框（角点完整时显示 3D）。当前为验证任务，需检查几何、遮挡与帧间一致性。</div>'+
  // REMOVE-OBJ-PREVIEW: 任务中心不做预览，提交后跳转到仿真工作台查看
  '';
  host.insertBefore(panel,host.firstChild);var path=$('objClipPath');try{path.value=localStorage.getItem('taskclip.path')||'';$('objClipCountry').value=localStorage.getItem('taskclip.country')||''}catch(e){}
  var msg=$('objClipMsg');var count=0,frame=0;
- $('objClipAssetMode').onchange=function(){var manual=this.value==='manual';$('objClipManual').style.display=manual?'':'none';$('objClipCount').disabled=manual;if(manual)$('objClipCount').value='1'};
+ $('objClipAssetMode').onchange=function(){var manual=this.value!=='random';$('objClipManual').style.display=manual?'':'none';$('objClipCount').disabled=manual;if(manual)$('objClipCount').value='1';$('objPlacementEditor').style.display=this.value==='placements'?'':'none';$('objClipMotion').disabled=this.value==='placements';$('objClipOncoming').disabled=this.value==='placements'};
  function show(){ /* REMOVE-OBJ-PREVIEW: 预览已删除 */ }
  // REMOVE-OBJ-PREVIEW: 门控已删除
 
  async function call(url,data){var r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}),v=await r.json();if(!r.ok||!v.ok)throw Error(v.error||'请求失败');return v}
- async function refresh(){if(!currentJob)return;try{var r=await fetch('/api/taskclip/status?job='+encodeURIComponent(currentJob),{cache:'no-store'}),v=await r.json();if(!r.ok||!v.ok)throw Error(v.error||'查询失败');var previous=count;count=v.done;window.__PROG_CACHE=window.__PROG_CACHE||{};window.__PROG_CACHE[currentJob]={phase:v.state==='failed'?'stopped':v.state,total:v.frames,done:v.done};if(window.__jtRender)window.__jtRender();// REMOVE-OBJ-PREVIEW-2: 任务中心不显示进度文本
+ async function refresh(){if(window.__objUnifiedBatchActive)return;if(!currentJob)return;try{var r=await fetch('/api/taskclip/status?job='+encodeURIComponent(currentJob),{cache:'no-store'}),v=await r.json();if(r.status===404){if(timer)clearInterval(timer);timer=null;currentJob='';localStorage.removeItem('taskclip.job');msg.textContent='任务已删除或不存在，请从任务记录选择其他任务';return;}if(!r.ok||!v.ok)throw Error(v.error||'查询失败');var previous=count;count=v.done;window.__PROG_CACHE=window.__PROG_CACHE||{};window.__PROG_CACHE[currentJob]={phase:v.state==='failed'?'stopped':v.state,total:v.frames,done:v.done};if(window.__jtRender)window.__jtRender();// REMOVE-OBJ-PREVIEW-2: 任务中心不显示进度文本
  var _st=({running:'排队或渲染中',done:'已完成',failed:'失败'}[v.state]||v.state);
  if(msg) msg.textContent=currentJob+' · '+_st+' · '+v.done+'/'+v.frames+' 帧';if(v.state==='done'){msg.textContent='渲染完成，去仿真工作台查看';}if(v.state!=='running'){clearInterval(timer);timer=null;if(v.state==='failed')msg.textContent='任务失败，请检查服务器任务日志；输出目录：'+v.out;}}catch(e){msg.textContent='进度查询失败：'+e.message}}
  $('objClipCheck').onclick=async function(){msg.textContent='正在检查…';try{var v=await call('/api/taskclip/inspect',{path:path.value});msg.textContent='检查通过：'+v.camera+'，'+v.frames+' 帧，已匹配 XML；请检查标定与场景。'}catch(e){msg.textContent='检查失败：'+e.message}};
- $('objClipStart').onclick=async function(){var b=this;b.disabled=true;msg.textContent='检查并提交中…';try{var v=await call('/api/taskclip/start',{path:path.value,country:$('objClipCountry').value.trim().toUpperCase(),asset_mode:$('objClipAssetMode').value,count:Number($('objClipCount').value),asset_id:$('objClipAsset').value,trajectory:$('objClipMotion').value,allow_oncoming:$('objClipOncoming').checked});currentJob=v.job;count=0;frame=0;window.__JOB_REG=window.__JOB_REG||{};window.__JOB_MOD=window.__JOB_MOD||{};window.__JOB_REG[currentJob]={id:currentJob,module:'OBJ',type:'render',started:Date.now(),ended:0,n:0,phase:'running',country:$('objClipCountry').value.trim().toUpperCase(),path:path.value};window.__JOB_MOD[currentJob]='OBJ';try{localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG))}catch(e){}if(window.__jtRender)window.__jtRender();try{localStorage.setItem('taskclip.path',path.value);localStorage.setItem('taskclip.country',$('objClipCountry').value.trim());localStorage.setItem('taskclip.job',currentJob)}catch(e){}msg.textContent='已提交整段 '+v.frames+' 帧。';
+ $('objClipStart').onclick=async function(){var b=this;b.disabled=true;msg.textContent='检查并提交中…';try{var v=await call('/api/taskclip/start',{path:path.value,placements:window.__objPlacements?window.__objPlacements():null,country:$('objClipCountry').value.trim().toUpperCase(),asset_mode:$('objClipAssetMode').value,count:Number($('objClipCount').value),asset_id:$('objClipAsset').value,trajectory:$('objClipMotion').value,opacity_strength:Number($('objClipOpacity').value),allow_oncoming:$('objClipOncoming').checked});currentJob=v.job;count=0;frame=0;window.__JOB_REG=window.__JOB_REG||{};window.__JOB_MOD=window.__JOB_MOD||{};window.__JOB_REG[currentJob]={id:currentJob,module:'OBJ',type:'render',started:Date.now(),ended:0,n:0,phase:'running',country:$('objClipCountry').value.trim().toUpperCase(),path:path.value};window.__JOB_MOD[currentJob]='OBJ';try{localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG))}catch(e){}if(window.__jtRender)window.__jtRender();try{localStorage.setItem('taskclip.path',path.value);localStorage.setItem('taskclip.country',$('objClipCountry').value.trim());localStorage.setItem('taskclip.job',currentJob)}catch(e){}msg.textContent='已提交整段 '+v.frames+' 帧。';
    // GOTO-USE-API-BATCH: 用服务端返回的 batch/clip 跳转
     try{
       if (window.__showClipJob) await window.__showClipJob(currentJob, 'obj');
@@ -17761,5 +17830,36 @@ setInterval(build,1000);setTimeout(build,300);
   #view-studio #studioObj > .border, #view-studio #studioGnd, #view-studio #studioTsr { border-radius:12px!important; }
   @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition-duration:.01ms!important; } }
 </style>
+<script>
+(function(){
+ var nav=document.querySelector('[data-nav="studio"]');
+ if(!nav)return;
+ var dot=document.createElement('span');dot.id='navStudioDot';
+ dot.style.cssText='width:7px;height:7px;border-radius:50%;background:#6e7681;margin-left:5px;flex-shrink:0;transition:background .3s';
+ var icon=nav.querySelector('i'); if(icon) icon.insertAdjacentElement('afterend',dot);else nav.prepend(dot);
+ function updateStudioIndicator(){
+  fetch('/api/studio/v2/image3d-counts',{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('status');return r.json()}).then(function(d){
+   var n=Number(d.active)||0,badge=document.getElementById('studioBadge');
+   dot.style.background=n?'#1f6feb':'#6e7681';dot.style.animation=n?'navPulse 1.4s ease-in-out infinite':'none';
+   if(badge){badge.textContent=String(n);badge.style.background=n?'#1f6feb':'#238636';}
+  }).catch(function(){dot.style.background='#6e7681';dot.style.animation='none';});
+ }
+ setInterval(updateStudioIndicator,5000);updateStudioIndicator();
+
+})();
+</script>
+<script>
+window.__deleteServerTask=async function(job){
+ var r=await fetch('/api/task/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({job:job})});
+ var d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'删除失败');
+ ['__JOB_REG','__JOB_MOD','__PROG_CACHE','__TASK_ALL'].forEach(function(k){if(window[k])delete window[k][job];});
+ localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG||{}));
+};
+</script>
+<script type="module" src="/static/obj_bev3d.js?v=14"></script>
+<script src="/static/obj_scene_editor.js?v=14"></script>
+<script src="/static/obj_scene_batch.js?v=2"></script>
+<script src="/static/obj_clip_info.js?v=1"></script>
+<script src="/static/studio_blendkit.js?v=1.11.0"></script>
 </body>
 </html>

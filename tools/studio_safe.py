@@ -44,7 +44,7 @@ def upload(raw):
 
 def preview(body):
     task=_id(body.get('task'));folder=os.path.join(STAGE,task)
-    source=os.path.join(folder,'source.glb')
+    source=os.path.join(folder,'source.blend') if os.path.isfile(os.path.join(folder,'source.blend')) else os.path.join(folder,'source.glb')
     if not os.path.isfile(source):raise ValueError('upload not found')
     cls=str(body.get('cls',''))
     axis=str(body.get('axis','x'))
@@ -72,16 +72,20 @@ def preview(body):
     else: raise ValueError('无效的尺寸调整方式')
     version=uuid.uuid4().hex; dest=os.path.join(folder,version);os.makedirs(dest,exist_ok=False)
     model=os.path.join(dest,'model.glb');meta=os.path.join(dest,'meta.json');thumb=os.path.join(dest,'thumb.png')
-    cmd=[BLENDER,'-b','--python-exit-code','7','--python',TOOL,'--',source,model,meta,str(yaw),str(size),axis]
+    cmd=[BLENDER,'-b','--factory-startup','--disable-autoexec','--python-exit-code','7','--python',TOOL,'--',source,model,meta,str(yaw),str(size),axis]
     if values is not None:cmd.extend(str(v) for v in values)
     proc=subprocess.run(cmd,capture_output=True,text=True,timeout=600)
     if proc.returncode or not os.path.isfile(model) or not os.path.isfile(meta):raise RuntimeError('normalization failed: '+(proc.stderr or proc.stdout)[-700:])
-    render=subprocess.run([BLENDER,'-b','--python-exit-code','7','--python',THUMB,'--',model,thumb,'512'],capture_output=True,text=True,timeout=300)
+    preview_model=_read(meta).get('native_path') or model
+    render=subprocess.run([BLENDER,'-b','--factory-startup','--disable-autoexec','--python-exit-code','7','--python',THUMB,'--',preview_model,thumb,'512'],capture_output=True,text=True,timeout=300)
     if render.returncode or not os.path.isfile(thumb):raise RuntimeError('preview failed: '+(render.stderr or render.stdout)[-700:])
     data=_read(meta);data.update({'uid':'ext_'+task[:12], 'true_class':cls,
         'source_description':str(body.get('source',''))[:500],
         'license':str(body.get('license',''))[:500],
         'model_sha256':_sha(model),'task':task,'version':version})
+    provenance=os.path.join(folder,'blendkit.json')
+    if os.path.isfile(provenance): data['blendkit']=_read(provenance)
+    if data.get('native_path'): data['native_sha256']=_sha(data['native_path'])
     with open(meta,'w',encoding='utf-8') as f:json.dump(data,f,ensure_ascii=False,indent=2)
     return {'ok':True,'task':task,'version':version,'meta':data,
             'thumb_url':'/api/studio/v2/thumb?task='+task+'&version='+version}
@@ -117,6 +121,7 @@ def publish(body):
                'lwh':meta['lwh'],'path':path,'src':os.path.join(STAGE,task,'source.glb'),
                'source':meta.get('source_description',''),'license':meta.get('license',''),
                'model_sha256':meta['model_sha256'],'training_eligible':False}
+        if meta.get('blendkit'): entry['blendkit']=meta['blendkit']
         tmp=INDEX+'.studio.'+uuid.uuid4().hex+'.tmp'
         created=[]
         try:
@@ -124,6 +129,13 @@ def publish(body):
             created.append(path)
             with open(png,'xb') as f,open(os.path.join(dest,'thumb.png'),'rb') as src:shutil.copyfileobj(src,f)
             created.append(png)
+            native=os.path.join(dest,'model.blend')
+            if meta.get('native_sha256'):
+                if _sha(native)!=meta['native_sha256']: raise ValueError('原生模型在预览后发生变化')
+                native_target=os.path.join(CANON,uid+'.blend')
+                with open(native_target,'xb') as f,open(native,'rb') as src: shutil.copyfileobj(src,f)
+                created.append(native_target);entry['native_path']=native_target
+                entry['native_sha256']=meta['native_sha256']
             idx['assets'].append(entry)
             with open(tmp,'x',encoding='utf-8') as f:json.dump(idx,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
             os.replace(tmp,INDEX)

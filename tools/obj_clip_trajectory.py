@@ -71,47 +71,42 @@ def stable_seed(*parts):
 
 
 def compute_kiss_poses(clip_dir, stems, cache_path=None):
-    """Return stem -> 4x4 LiDAR pose in the first-frame world frame."""
+    """Per-clip LiDAR odometry, with independently verified startup recovery."""
+    from ego_pose_quality import startup_anomaly,reverse_agreement
+    files=[os.path.join(clip_dir,'lidar_hs_pandar128_topmiddle',s+'.bin') for s in stems]
+    signature=[]
+    for stem,path in zip(stems,files):
+        st=os.stat(path);signature.append([stem,st.st_size,st.st_mtime_ns])
+    fingerprint=hashlib.sha256(json.dumps([os.path.realpath(clip_dir),signature]).encode()).hexdigest()
     if cache_path and os.path.isfile(cache_path):
         try:
-            data = json.load(open(cache_path, encoding="utf-8"))
-            poses = {x["stem"]: np.asarray(x["pose"], float)
-                     for x in data.get("poses", [])}
-            if all(s in poses for s in stems):
-                return poses, "kiss_cache"
-        except Exception:
-            pass
-
+            data=json.load(open(cache_path,encoding='utf8'));poses={x['stem']:np.asarray(x['pose'],float) for x in data.get('poses',[])}
+            valid=all(s in poses and poses[s].shape==(4,4) and np.isfinite(poses[s]).all() for s in stems)
+            if data.get('fingerprint')==fingerprint and valid and not startup_anomaly(poses,stems):
+                return poses,'kiss_cache_bidirectional' if data.get('startup_recovered') else 'kiss_cache'
+        except (OSError,ValueError,KeyError):pass
     from kiss_icp.config import KISSConfig
     from kiss_icp.kiss_icp import KissICP
     from lidar_depth_core import load_points
-
-    cfg = KISSConfig()
-    cfg.data.deskew = False
-    cfg.mapping.voxel_size = 1.0
-    cfg.registration.max_num_threads = 4
-    icp = KissICP(cfg)
-    poses = {}
-    records = []
-    for stem in stems:
-        path = os.path.join(clip_dir, "lidar_hs_pandar128_topmiddle",
-                            stem + ".bin")
-        if not os.path.isfile(path):
-            raise ValueError("missing LiDAR for trajectory: " + stem)
-        xyz = load_points(path)[:, :3].astype(np.float64)
-        xyz = xyz[np.isfinite(xyz).all(axis=1)]
-        icp.register_frame(xyz, np.empty(0, dtype=np.float64))
-        pose = np.asarray(icp.last_pose, float)
-        poses[stem] = pose
-        records.append({"stem": stem, "pose": pose.tolist()})
+    def register(order):
+        cfg=KISSConfig();cfg.data.deskew=False;cfg.mapping.voxel_size=1.;cfg.registration.max_num_threads=4
+        icp=KissICP(cfg);result={}
+        for i in order:
+            xyz=load_points(files[i])[:,:3].astype(np.float64);xyz=xyz[np.isfinite(xyz).all(axis=1)]
+            icp.register_frame(xyz,np.empty(0,dtype=np.float64));result[stems[i]]=np.asarray(icp.last_pose,float).copy()
+        inv=np.linalg.inv(result[stems[0]]);return {s:inv@result[s] for s in stems}
+    poses=register(range(len(stems)));recovered=False;quality={}
+    if startup_anomaly(poses,stems):
+        reverse=register(reversed(range(len(stems))));accepted,quality=reverse_agreement(poses,reverse,stems)
+        if not accepted:raise ValueError('雷达里程计初始化异常，双向配准未通过一致性校验')
+        poses=reverse;recovered=True
     if cache_path:
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        tmp = cache_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"schema_version": 1, "poses": records,
-                       "deskew": False}, f, ensure_ascii=False)
-        os.replace(tmp, cache_path)
-    return poses, "kiss_computed"
+        os.makedirs(os.path.dirname(cache_path),exist_ok=True)
+        import uuid
+        tmp=cache_path+'.'+uuid.uuid4().hex+'.tmp'
+        with open(tmp,'w',encoding='utf8') as f:json.dump({'schema_version':2,'fingerprint':fingerprint,'startup_recovered':recovered,'trajectory_quality':quality,'poses':[{'stem':s,'pose':poses[s].tolist()} for s in stems],'deskew':False},f)
+        os.replace(tmp,cache_path)
+    return poses,'kiss_computed_bidirectional' if recovered else 'kiss_computed'
 
 
 def motion_summary(poses, stems):

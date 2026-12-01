@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""3D 点云盒体防穿模校验（替换 OBB-OBB 与 2D 像素校验）。
+"""LiDAR body intersection gate with a separate clearance warning.
 
-判据：
-  ① 提取离地 0.3~3.0m 的非地面 LiDAR 点
-  ② 虚拟车框扩展（长 +1.0m、宽 +0.6m）
-  ③ 落入盒体内的非地面点数 < 15  -> 通过
+Non-ground points are tested against the physical body (3 cm boundary tolerance).
+The expanded box only reports proximity. The original 15-point threshold remains
+mandatory for body penetration; sparse LiDAR cannot establish obstacle absence.
 """
 import math
 import os
@@ -17,7 +16,7 @@ sys.path.insert(0, "/opt/ue5_synth/tools")
 
 def extract_obstacle_points(xyz, ground_plane,
                             z_lo=0.3, z_hi=3.0,
-                            x_range=(-5, 80), y_range=(-15, 15)):
+                            x_range=(-5, 200), y_range=(-15, 15)):
     """提取障碍物点云（离地 0.3~3.0m）。
 
     Args:
@@ -99,12 +98,23 @@ def check_placement_cloud(pts_obst, virt, ground_plane,
     else:
         gz = 0.0
 
-    n_in = count_points_in_box(pts_obst, x, y, gz, L, W, H, yaw,
-                               expand_long, expand_lat)
-    ok = n_in < max_pts
-    return ok, {"n_points_in_box": n_in,
-                "threshold": max_pts,
-                "reason": "ok" if ok else "cloud_collision"}
+    if virt.get("ground_z") is not None:gz=float(virt["ground_z"])
+    # The expanded box is a clearance warning, not physical penetration.
+    def inside(el, ew):
+        dx=pts_obst[:,0]-x;dy=pts_obst[:,1]-y;c,s=math.cos(yaw),math.sin(yaw)
+        lx=dx*c+dy*s;ly=-dx*s+dy*c;dz=pts_obst[:,2]-gz
+        return (abs(lx)<=(L+el)/2)&(abs(ly)<=(W+ew)/2)&(dz>=.10)&(dz<=H+.05)
+    core=inside(-min(.06,L*.1),-min(.06,W*.1));buffer=inside(expand_long,expand_lat)
+    n_core=int(core.sum());n_buffer=int(buffer.sum());ok=n_core<max_pts
+    hit=pts_obst[core if not ok else buffer]
+    severity='collision' if not ok else ('clearance_warning' if n_buffer>=max_pts else 'clear')
+    return ok, {'n_points_in_box':n_core,'buffer_points':n_buffer,'threshold':max_pts,
+                'severity':severity,'reason':'cloud_collision' if not ok else severity,
+                'source':'unlabelled_lidar_obstacle','tolerance_m':.03,
+                'centroid_lidar':np.mean(hit,axis=0).tolist() if len(hit) else None,
+                'bounds_lidar':[hit.min(axis=0).tolist(),hit.max(axis=0).tolist()] if len(hit) else None,
+                'points_lidar':hit[np.linspace(0,len(hit)-1,min(48,len(hit))).astype(int)].tolist() if len(hit) else []}
+
 
 
 def check_road_union(footprint_mask, road_mask, veh_mask,

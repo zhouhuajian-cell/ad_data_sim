@@ -25,7 +25,12 @@ def main():
     sc = bpy.context.scene
 
     # 导入
-    bpy.ops.import_scene.gltf(filepath=GLB)
+    if GLB.endswith('.blend'):
+        sys.path.insert(0,os.path.dirname(__file__))
+        from blendkit_native import import_native
+        import_native(GLB)
+    else:
+        bpy.ops.import_scene.gltf(filepath=GLB)
     objs = [o for o in sc.objects if o.type == "MESH"]
     if not objs:
         raise SystemExit("no mesh")

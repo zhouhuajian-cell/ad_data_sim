@@ -264,7 +264,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     import subprocess
     import tempfile
     BL = "/data/blender-4.2.23-linux-x64/blender"
-    RP = "/opt/ue5_synth/tools/render_canonical_task.py"
+    RP = "/opt/ue5_synth/tools/render_canonical_task_gpu.py"
     _checker = None
     _extractor = None
     Kn_ = Rr = tv_ = None
@@ -289,15 +289,22 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     from obj_clip_trajectory import (compute_kiss_poses,
                                      compute_xml_ego_poses, plan_tracks_3d,
                                      pose_at, stable_seed)
+    from obj_scene_lighting import estimate_lighting
+    clip_lighting=estimate_lighting(cv2.imread(frames[0][0]))
+    print('  光照模式:',clip_lighting['mode'],'来源:首帧统计，整段固定',flush=True)
     stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in frames]
-    clip_root = os.path.dirname(os.path.dirname(frames[0][0]))
+    clip_root = os.path.realpath(os.path.dirname(os.path.dirname(frames[0][0])))
     cache_key = "%016x" % stable_seed(clip_root, *stems)
     cache_path = os.path.join("/data/avsynth/cache/ego_motion",
                               cache_key + ".json")
     try:
-        ego_poses, trajectory_mode = compute_kiss_poses(
+        from obj_scene_motion import compute_obj_poses, visual_cache_path
+        ego_poses, trajectory_mode = compute_obj_poses(
             clip_root, stems, cache_path=cache_path)
+        if trajectory_mode.endswith('_visual_tilt'):cache_path=visual_cache_path(cache_path)
     except Exception as e:
+        if pp.get('require_lidar_motion'):
+            raise ValueError('该clip雷达自车轨迹计算失败，不能使用固定相对轨迹替代：'+str(e)) from e
         print("  KISS 轨迹不可用，改用 XML EgoPose SE2:", str(e)[:100])
         try:
             ego_poses = compute_xml_ego_poses(clip_root, stems)
@@ -318,7 +325,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             labels_by_stem[s] = []
     # SMOOTH-TRACK-INTEGRATE: 片段级平滑轨迹（复演自车轨迹 + 预检 + 锁死）
     from smooth_track import (plan_smooth_track, smooth_ground_z,
-                              build_ego_forward_track, world_to_lidar)
+                              build_ego_forward_track, world_to_lidar, ego_speed_profile)
     from lidar_depth_core import load_points as _lp2
     from lidar_depth_core import fit_ground_plane as _fg2
     from cloud_collision import extract_obstacle_points as _eop2
@@ -367,6 +374,9 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             _xyz = _lp2(_bp)[:, :3]
             _pl = _fg2(_xyz)
             _planes_by_stem[_s] = _pl
+            if _tmode=='manual_world' and _pl and _pl.get('sane'):
+                from smooth_track import collect_world_road
+                _planes_by_stem.setdefault('_world_ground_chunks',[]).append(collect_world_road(_xyz,_pl,np.linalg.inv(np.asarray(ego_poses[stems[0]]))@np.asarray(ego_poses[_s])))
             _obst_by_stem[_s] = (_eop2(_xyz, _pl) if _pl
                                  else np.zeros((0, 3), np.float32))
             _z_raw.append(_pl["ground_z_at_15m"]
@@ -375,6 +385,12 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             _obst_by_stem[_s] = np.zeros((0, 3), np.float32)
             _planes_by_stem[_s] = None
             _z_raw.append(None)
+
+    if _tmode in ('cross_lr', 'cross_rl'):
+        missing = [s for s in stems if not os.path.isfile(os.path.join(
+            clip_root, "lidar_hs_pandar128_topmiddle", s + ".bin")) or not _planes_by_stem.get(s)]
+        if missing:
+            raise ValueError('横穿轨迹需要完整点云及有效地面拟合，缺失 %d 帧' % len(missing))
 
     # 地面高度时序平滑（消除上下抖动）
     _z_smooth = smooth_ground_z(_z_raw, window=11, poly=2)
@@ -387,8 +403,12 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 max(_z_smooth) - min(_z_smooth)))
 
     # Every requested asset gets its own clip-level track and unique ID.
-    if count>1 or _tmode=='random':
-        if _tmode not in ('follow_road','random'):raise ValueError('multi-object tasks require random or follow_road')
+    if _tmode == 'manual_world':
+        from smooth_track import plan_manual_tracks
+        if any(not _planes_by_stem.get(s) for s in stems):raise ValueError('人工摆放需要完整片段点云与地面拟合')
+        plans=plan_manual_tracks(ego_poses,stems,_obst_by_stem,_planes_by_stem,[{'lwh':q['sprite']['lwh'],'placement':q['placement']} for q in asset_specs])
+    elif count>1 or _tmode in ('random','cross_lr','cross_rl'):
+        if count>1 and _tmode not in ('follow_road','random'):raise ValueError('multi-object tasks require random or follow_road')
         from smooth_track import plan_multiple_tracks
         _pair_clear=None
         if count>1 and _tmode=='random':
@@ -440,6 +460,13 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         print('  轨迹 %s 预检 %s 碰撞 %d/%d'%(plan['track']['track_id'],
               '通过' if plan['precheck']['ok'] else '未通过',
               plan['precheck']['collision_frames'],plan['precheck']['total']))
+    from obj_clip_telemetry import real_speed_profiles, frame_info, track_speeds
+    _real_speeds=real_speed_profiles(ego_poses,stems,labels_by_stem)
+    _synthetic_speeds={p['track']['track_id']:track_speeds(stems,[p['track']['positions'][s][:2] for s in stems]) for p in plans}
+    _ego_speeds=ego_speed_profile(ego_poses,stems)
+    _speed_source='lidar_odometry' if trajectory_mode.startswith('kiss') else 'xml_pose_estimate' if trajectory_mode=='xml_ego_se2' else 'unavailable'
+    if _speed_source=='unavailable':_ego_speeds=[None]*len(stems)
+    _camera_name=os.path.basename(os.path.dirname(frames[0][0]))
     tracks=[]
     trajectory_records=[]
 
@@ -536,6 +563,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             max_tries = 1 if (_sd is not None or existing_track is not None) else 0
             local_tries = 0
             fail_reason = "no_candidate"
+            footprint_warning = None
             while local_tries < max_tries and not placed:
                 local_tries += 1
                 _tries += 1
@@ -549,13 +577,13 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     if i == 0 and _tries < 3:
                         print("  [XY-DEBUG] stem=%s x=%.2f y=%.2f yaw=%.1f lat=%.1f" % (
                             stem, x, y, yaw, lat))
-                    if x < 2.0 or x > 80.0 or abs(y) > max(lat + 2.0, 8.0):
+                    if x < 2.0 or x > (200.0 if _tmode=='manual_world' else 80.0) or abs(y) > (25.0 if _tmode=='manual_world' else max(lat + 2.0, 8.0)):
                         fail_reason = "track_out_of_range"
                         continue
                 elif existing_track is not None:
                     x, y, yaw = pose_at(existing_track,
                                         ego_poses[stem], stem)
-                    if x < 2.0 or x > 80.0 or abs(y) > max(lat + 2.0, 8.0):
+                    if x < 2.0 or x > (200.0 if _tmode=='manual_world' else 80.0) or abs(y) > (25.0 if _tmode=='manual_world' else max(lat + 2.0, 8.0)):
                         fail_reason = "track_out_of_range"
                         continue
                 else:
@@ -568,16 +596,18 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     okf, foot, why = _checker.footprint_ok(
                         x, y, lwh[0], lwh[1], yaw,
                         reject_vehicle=(_tmode=='random' or not gate3d))
-                    if not okf:
+                    from obj_render_policy import footprint_is_blocking
+                    if footprint_is_blocking(_tmode,gate3d,_plan_ok,okf,why):
                         fail_reason = why
                         continue
+                    if not okf:footprint_warning=why
                 if gate3d:
                     from lidar_depth_core import ground_z as _gzp
                     # SMOOTH-GZ: 用时序平滑后的地面高度
-                    gz = _gz_by_stem.get(stem)
+                    gz = _plan.get('ground_z',{}).get(stem) if _tmode=='manual_world' else _gz_by_stem.get(stem)
                     if gz is None:
                         gz = _gzp(plane, x, y)
-                    else:
+                    elif _tmode!='manual_world':
                         gz += _gzp(plane,x,y) - _gzp(plane,15.0,0.0)
                     # CLOUD-ONLY-GATE: 只用点云盒体判据（片段级预检已保证）
                     #   不再用 XML 标注框 margin=0.25 硬拒（标注本身有误差）
@@ -615,13 +645,16 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                             or _tid0)
                 vehicles.append({
                     "uid": sp.get("uid"), "glb": sp.get("path"),
-                    "x": round(x, 2), "y": round(y, 2),
-                    "z": round(render_z, 3),
-                    "ground_z": round(gz, 3),
+                    "x": round(x, 6), "y": round(y, 6),
+                    "z": round(render_z, 6),
+                    "ground_z": round(gz, 6),
                     "contact_sink_m": round(contact_sink, 3),
-                    "yaw": round(yaw, 1), "size": lwh, "class": cls,
+                    "footprint_warning":footprint_warning,
+                    "yaw": round(yaw, 6), "size": lwh, "class": cls,
                     "track_id": _cur_tid
                 })
+                if _tmode=='manual_world':
+                    vehicles[-1]['rotation_matrix']=_plan['rotations_lidar'][stem]
                 # TRACKID-NONE-FIX: 用 existing_track 或平滑轨迹兜底
                 if existing_track is not None:
                     vehicles[-1]["track_id"] = existing_track["track_id"]
@@ -659,7 +692,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     "stem": stem, "track_id": _cur_tid,
                     "x": round(x, 4), "y": round(y, 4),
                     "ground_z": round(gz, 4), "yaw_deg": round(yaw, 4),
-                    "rendered": True, "reason": "ok"
+                    "rendered": True, "reason": "ok", "footprint_warning":footprint_warning
                 })
                 placed = True
             if not placed:
@@ -679,22 +712,6 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
 
         ann_dir = os.path.join(out, "annotations")
         os.makedirs(ann_dir, exist_ok=True)
-        if not vehicles:
-            # 轨迹帧被遮挡/碰撞时保留原图，避免播放器缺帧；BBox 为空。
-            cv2.imwrite(os.path.join(out, stem + "_obj.jpg"), raw,
-                        [cv2.IMWRITE_JPEG_QUALITY, 93])
-            with open(os.path.join(ann_dir, stem + ".json"), "w",
-                      encoding="utf-8") as f:
-                json.dump({"frame": stem, "width": K["W"], "height": K["H"],
-                           "objects": [], "frame_status": "track_hidden",
-                           "trajectory_mode": trajectory_mode}, f,
-                          ensure_ascii=False, indent=2)
-            try:
-                os.remove(und_p)
-            except OSError:
-                pass
-            continue
-
         # 逐目标生成 3D 八角点及投影框；可见框在合成后进一步收紧。
         ann_objects = []
         occ_stat = None
@@ -704,12 +721,9 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             cz = float(v["z"]) + Hh / 2.0
             yr = np.deg2rad(float(v["yaw"]))
             co, si = np.cos(yr), np.sin(yr)
-            corners3d = []
-            for dz in (-Hh / 2.0, Hh / 2.0):
-                for dx, dy in ((-L/2, -Wd/2), (L/2, -Wd/2),
-                               (L/2, Wd/2), (-L/2, Wd/2)):
-                    corners3d.append([cx + dx*co - dy*si,
-                                      cy + dx*si + dy*co, cz + dz])
+            from obj_ground_pose import box_corners,ground_rotation
+            rotation=np.asarray(v.get('rotation_matrix',ground_rotation(yr,[0,0,1.])))
+            corners3d=box_corners([cx,cy,float(v['z'])],[L,Wd,Hh],rotation)
             uv, zz, ok = body_to_pixel_real(cam, corners3d)
             valid = ok & np.isfinite(uv).all(axis=1)
             corners2d = [[round(float(a), 2), round(float(b), 2)]
@@ -726,12 +740,18 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             ann_objects.append({
                 "source": "synthetic", "class": v["class"], "asset_id": v["uid"],
                 "visibility": "unverified_multi" if len(vehicles)>1 else "pending",
+                "footprint_warning":v.get("footprint_warning"),
+                "range_quality":"far_requires_review" if cx>80 else "standard",
                 "track_id": v["track_id"], "in_front": bool(valid.any()),
                 "bbox2d": bbox, "bbox2d_sim": bbox,
                 "corners": corners2d,
                 "box3d": {"x": cx, "y": cy, "z": float(v["ground_z"]),
                           "yaw_deg": float(v["yaw"]),
+                          "rotation_matrix":rotation.tolist(),
+                          "render_base_z":float(v['z']),
                           "dimensions_m": [L, Wd, Hh]},
+                "speed_mps": _synthetic_speeds.get(v['track_id'],[None]*len(stems))[frame_idx],
+                "speed_source": "synthetic_world_trajectory",
                 "velocity_mps": v.get("velocity_xy"),
                 "velocity_frame": "first_lidar_world_xy",
                 "relative_speed_mps": v.get("relative_speed_mps"),
@@ -801,6 +821,9 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                         "source": "real",
                         "class": str(_it.get("kind") or "vehicle"),
                         "track_id": str(_it.get("tracking_id") or ""),
+                        "speed_mps": (_real_speeds.get((str(_it.get('parent') or ''),str(_it.get('tracking_id')))) or [None]*len(stems))[frame_idx],
+                        "speed_source": "real_world_label_trajectory_estimate",
+
                         "in_front": True,
                         "bbox2d": _bb, "bbox2d_sim": _bb,
                         "corners": [[round(float(_uv[j,0]),2),round(float(_uv[j,1]),2)] for j in (0,4,6,2,1,5,7,3)] if _val.all() else [],
@@ -815,13 +838,30 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         except Exception as _e2:
             print("  [REALBOX-ERR2]", str(_e2)[:120])
 
+        if not vehicles:
+            # 轨迹帧被遮挡/碰撞时保留原图，避免播放器缺帧；保留真实目标BBox。
+            cv2.imwrite(os.path.join(out, stem + "_obj.jpg"), raw,
+                        [cv2.IMWRITE_JPEG_QUALITY, 93])
+            with open(os.path.join(ann_dir, stem + ".json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"frame": stem, "width": K["W"], "height": K["H"],
+                           "objects": ann_objects, "frame_status": "track_hidden",
+                           "telemetry":frame_info(os.path.basename(clip_root),_camera_name,stems,frame_idx,_ego_speeds[frame_idx],ann_objects,_speed_source),
+                           "trajectory_mode": trajectory_mode}, f,
+                          ensure_ascii=False, indent=2)
+            try:
+                os.remove(und_p)
+            except OSError:
+                pass
+            continue
+
         fg_p = os.path.join(out, "_fg_%s.png" % stem)
         dep_p = os.path.join(out, "_depth_%s.npy" % stem)
         for stale in (fg_p, dep_p):
             if os.path.isfile(stale):
                 os.remove(stale)
         # LIGHTS-PASSTHRU: 透传帧号/fps/车灯参数给 Blender
-        c = {"bg": und_p, "K": K, "T": T.tolist(),
+        c = {"bg": und_p, "K": K, "T": T.tolist(),"lighting":clip_lighting,
              "vehicles": vehicles, "out": fg_p,
              "depth_npy": dep_p if gate3d and pp.get("occlusion", True) else None,
              "hdri_enabled": bool(pp.get("hdri_enabled", False)),
@@ -829,7 +869,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
              "frame_idx": int(frame_idx),
              "fps": float(pp.get("fps", 10.0)),
              "params": dict(pp),
-             "seed": stable_seed(stem) & 0xFFFF}
+             "seed": stable_seed(clip_root,"canonical_samples") & 0xFFFF}
         cfp = os.path.join(out, "_cfg_%s.json" % stem)
         with open(cfp, "w", encoding="utf-8") as f:
             json.dump(c, f, ensure_ascii=False)
@@ -843,7 +883,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 continue
             # Preserve light-material diagnostics from successful Blender runs.
             for line in result.stdout.decode("utf-8", "replace").splitlines():
-                if "lights f" in line or "lights 失败" in line or "lights 未匹配" in line or "lights 未配置" in line or "灯组冲突" in line:
+                if "lights f" in line or "lights surface" in line or "lights 失败" in line or "lights 未匹配" in line or "lights 未配置" in line or "灯组冲突" in line:
                     print("  [%s] %s" % (stem, line), flush=True)
         except Exception as e:
             print("  blender fail:", str(e)[:60])
@@ -867,7 +907,14 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     if _depth.shape != bg.shape[:2]:
                         _depth = cv2.resize(_depth, (bg.shape[1], bg.shape[0]), interpolation=cv2.INTER_NEAREST)
                     sd = radial_to_camera_z(_depth, Kn)
-                    comp, occ_stat = composite(bg, fg, sd, rd, _checker.veh, harmonizer=harmonizer)
+                    comp, occ_stat = composite(bg, fg, sd, rd, _checker.veh, harmonizer=harmonizer,
+                                               opacity_strength=float(pp.get("opacity_strength", 1.0)))
+                    if clip_lighting['mode']=='night' and (pp.get('lights') or {}).get('enabled',True):
+                        from obj_surface_lights import add_lamp_glow
+                        _valid=np.isfinite(sd)&(sd>.05)&(sd<200.)
+                        _real_ok=np.isfinite(rd)&(rd>.05)
+                        _allowed=(~_checker.veh.astype(bool))|(_valid&_real_ok&(sd<rd-.35))
+                        comp=add_lamp_glow(comp,fg,_allowed,_valid,vehicles,Kn,Rr,tv_)
                     print("  [%s] 3D门禁+遮挡 visible=%.3f lidar=%d" % (
                         stem, occ_stat["visible_ratio"], rd_stat["samples"]))
                 elif gate3d and pp.get("occlusion", True):
@@ -899,6 +946,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     json.dump({"frame": stem, "width": K["W"],
                                "height": K["H"], "objects": ann_objects,
                                "frame_status": "synthetic",
+                               "telemetry":frame_info(os.path.basename(clip_root),_camera_name,stems,frame_idx,_ego_speeds[frame_idx],ann_objects,_speed_source),
                                "trajectory_mode": trajectory_mode}, f,
                               ensure_ascii=False, indent=2, allow_nan=False)
                 n += 1
@@ -910,12 +958,17 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 pass
 
     manifest = {
+        "appearance_profile":clip_lighting,
         "schema_version": 1, "trajectory_mode": trajectory_mode,
-        "ego_pose_cache": cache_path, "relative_speed_mps": relative_speed,
+        "ego_pose_cache": cache_path, "source_clip": clip_root, "relative_speed_mps": relative_speed,
+        "require_lidar_motion":bool(pp.get("require_lidar_motion")),
+        "ego_speed_mps":ego_speed_profile(ego_poses,stems).tolist(),
+        "ego_speed_source":"lidar_odometry" if trajectory_mode.startswith("kiss") else trajectory_mode,
         "track_count": len(plans), "target_trajectory_kind": _tmode,
         "asset_motions": [{'uid':a['sprite']['uid'],'class':a['class'],'motion':a.get('motion','straight'),'direction':a.get('direction','same')} for a in asset_specs],
         "plan_precheck": [p.get("precheck") for p in plans], "frames_requested": len(frames),
         "frames_rendered": n, "records": trajectory_records,
+        "ground_diagnostics": [p.get("ground_support") for p in plans],
         "training_eligible": False,
         "note": "persistent trajectory verified for preview; labels/export gate pending"
     }
@@ -997,7 +1050,7 @@ def main():
         one, _ = find_sprite(str(item['class']),light,asset_id=item.get('uid'))
         if not isinstance(one,dict) or not one.get('_canon3d') or not os.path.isfile(one.get('path') or ''):
             raise ValueError('无法读取指定的 3D 素材: %s'%item.get('uid'))
-        specs.append({'sprite':one,'class':str(item['class']),'motion':item.get('motion','straight'),'direction':item.get('direction','same')})
+        specs.append({'sprite':one,'class':str(item['class']),'motion':item.get('motion','straight'),'direction':item.get('direction','same'),'placement':item.get('placement')})
     # CANON-BRANCH: canonical 3D 模型 -> 走 Blender 渲染
     if isinstance(sp, dict) and sp.get("_canon3d"):
         print("渲染(canonical 3D): cls=%s uid=%s lwh=%s" % (
