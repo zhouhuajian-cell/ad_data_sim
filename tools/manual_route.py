@@ -49,11 +49,18 @@ def road_aligned_route(poses, stems, placement):
         tangent/=n
         if q>arc[-1]:pos+=tangent*(q-arc[-1])
         return pos,tangent
-    p=copy.deepcopy(placement);length=min(160.,498.-float(p['x']))
+    p=copy.deepcopy(placement)
+    from smooth_track import ego_speed_profile
+    times=np.asarray([float(s) for s in stems]);dt=np.diff(times)
+    speed=float(p.get('speed',0.))
+    velocity=np.clip(ego_speed_profile(poses,stems)+speed,0.,55.) if p.get('speed_mode','absolute')=='relative' else np.full(len(stems),speed)
+    travel=float(np.sum((velocity[1:]+velocity[:-1])*.5*dt))
+    length=min(max(30.,travel+10.),498.-float(p['x']))
     offsets=np.linspace(0,length,25);route=[]
     for d in offsets:
         pos,t=point(float(p['x'])+d);pos+=np.array([-t[1],t[0]])*float(p['y']);route.append(pos)
     route=np.array(route);route+=np.array([p['x'],p['y']])-route[0];p['route']=route.tolist();p['route'][0]=[float(p['x']),float(p['y'])]
+    p['route_reference']='road'
     tangent=route[1]-route[0];p['yaw']=math.degrees(math.atan2(tangent[1],tangent[0]))
     if np.any((route[:,0]<-80)|(route[:,0]>500)|(abs(route[:,1])>80)):raise ValueError('道路方向路线超出编辑范围，请缩短前距')
     return p,{'source':'measured_ego_path_approximation','observed_path_m':float(arc[-1]),'extrapolated_m':max(0.,float(p['x'])+length-float(arc[-1]))}

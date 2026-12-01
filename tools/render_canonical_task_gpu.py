@@ -42,7 +42,12 @@ BG = CFG["bg"]
 K = CFG["K"]          # {fx,fy,cx,cy,W,H}
 T_W2C = CFG["T"]      # 4x4 list
 VEHICLES = CFG["vehicles"]   # [{uid, x, y, yaw, class}]
-LIGHTING=CFG.get('lighting') or {'mode':'day','world_strength':.8,'sun_energy':1.2,'contact_energy':300.,'exposure':0.,'gamma':1.}
+from obj_scene_lighting import resolve_lighting
+LIGHTING = resolve_lighting(CFG.get('lighting') or {}, CFG.get('lighting') or {},
+                            hdri_enabled=bool(CFG.get('hdri_enabled')))
+LIGHTING_V2 = LIGHTING['version'] == 'v2'
+SUN_ANGLE, SUN_AZ, SUN_EL = (LIGHTING[k] for k in ('sun_angle', 'sun_az', 'sun_el'))
+SKY_DIFFUSE, SKY_GLOSSY = (LIGHTING[k] for k in ('sky_diffuse', 'sky_glossy'))
 
 YEARS = CFG.get("seed", 0)
 
@@ -100,17 +105,79 @@ def setup_scene():
     bgn = w.node_tree.nodes["Background"]
     bgn.inputs[0].default_value = (0.62, 0.66, 0.74, 1)
     bgn.inputs[1].default_value = float(LIGHTING['world_strength'])   # SHADOW-SOFT: 环境光补足
+    # LIGHTING-V2-SKY: 光路分离 Nijita 天空 —— 漫反射压低、镜面保留，车顶不泛白且玻璃反天光
+    if LIGHTING.get('environment') in ('nishita', 'hdri') and LIGHTING_V2:
+        _nt = w.node_tree
+        _nt.nodes.clear()
+        _out = _nt.nodes.new(type='ShaderNodeOutputWorld')
+        _mix = _nt.nodes.new(type='ShaderNodeMixShader')
+        _lp = _nt.nodes.new(type='ShaderNodeLightPath')
+        if LIGHTING['environment'] == 'hdri':
+            _sky = _nt.nodes.new(type='ShaderNodeTexEnvironment')
+            _sky.image = bpy.data.images.load(LIGHTING['hdri_path'], check_existing=True)
+        else:
+            _sky = _nt.nodes.new(type='ShaderNodeTexSky')
+            _sky.sky_type = 'NISHITA'
+            _sky.sun_disc = False
+            _sky.sun_elevation = math.radians(max(5.0, SUN_EL))
+            _sky.sun_rotation = math.radians(SUN_AZ)
+            _sky.air_density = 1.2
+            _sky.dust_density = 1.5
+        _bg_d = _nt.nodes.new(type='ShaderNodeBackground')
+        _bg_g = _nt.nodes.new(type='ShaderNodeBackground')
+        _bg_d.inputs['Strength'].default_value = SKY_DIFFUSE
+        _bg_g.inputs['Strength'].default_value = SKY_GLOSSY
+        _nt.links.new(_sky.outputs['Color'], _bg_d.inputs['Color'])
+        _nt.links.new(_sky.outputs['Color'], _bg_g.inputs['Color'])
+        _nt.links.new(_lp.outputs['Is Glossy Ray'], _mix.inputs['Fac'])
+        _nt.links.new(_bg_d.outputs['Background'], _mix.inputs[1])
+        _nt.links.new(_bg_g.outputs['Background'], _mix.inputs[2])
+        _nt.links.new(_mix.outputs['Shader'], _out.inputs['Surface'])
+        log('LIGHTING-V2 sky diffuse=%.2f glossy=%.2f' % (SKY_DIFFUSE, SKY_GLOSSY))
+        return sc
+
     if CFG.get('hdri_enabled', False) and LIGHTING.get('mode')!='night':
-        path='/data/assets_global/HDRI/urban_street_01_1k.hdr'
+        path=LIGHTING.get('hdri_path') or '/data/assets_global/HDRI/urban_street_01_1k.hdr'
         if os.path.isfile(path):
             env=w.node_tree.nodes.new('ShaderNodeTexEnvironment')
             env.image=bpy.data.images.load(path,check_existing=True)
             w.node_tree.links.new(env.outputs['Color'],bgn.inputs['Color'])
-            bgn.inputs['Strength'].default_value=0.8
+            bgn.inputs['Strength'].default_value=LIGHTING['world_strength']
             log('HDRI enabled: urban_street_01')
         else:
             log('HDRI not available, using existing world')
     return sc
+
+
+def apply_glass_fix_v2():
+    """LIGHTING-V2-GLASS: 修正 GLB 死黑玻璃（IOR/Coat/深色底），让后挡风反射天空。"""
+    if not LIGHTING_V2:
+        return
+    keys = ('glass', 'window', 'windshield', 'windscreen', 'rear_glass')
+    n = 0
+    for mat in bpy.data.materials:
+        if not mat.use_nodes:
+            continue
+        nm = (mat.name or '').lower()
+        if 'mirror' in nm or not any(k in nm for k in keys):
+            continue
+        bsdf = next((x for x in mat.node_tree.nodes if x.type == 'BSDF_PRINCIPLED'), None)
+        if bsdf is None:
+            continue
+        try:
+            if not bsdf.inputs['Roughness'].is_linked:
+                bsdf.inputs['Roughness'].default_value = 0.05
+            if 'IOR' in bsdf.inputs and not bsdf.inputs['IOR'].is_linked:
+                bsdf.inputs['IOR'].default_value = 1.52
+            if 'Coat Weight' in bsdf.inputs and not bsdf.inputs['Coat Weight'].is_linked:
+                bsdf.inputs['Coat Weight'].default_value = 1.0
+            if 'Coat Roughness' in bsdf.inputs and not bsdf.inputs['Coat Roughness'].is_linked:
+                bsdf.inputs['Coat Roughness'].default_value = 0.03
+            n += 1
+        except Exception as exc:
+            log('glass adjustment skipped %s: %s' % (mat.name, exc))
+    log('LIGHTING-V2 glass fix: %d materials' % n)
+    return n
 
 
 def make_camera():
@@ -207,6 +274,14 @@ def setup_shadow_catcher():
 def add_sun():
     d = bpy.data.lights.new("Sun", type="SUN")
     d.energy = float(LIGHTING['sun_energy'])                 # SHADOW-SOFT: 弱化直射
+    if LIGHTING_V2:
+        d.angle = math.radians(SUN_ANGLE)                    # LIGHTING-V2: 晴天硬边
+        o = bpy.data.objects.new("Sun", d)
+        bpy.context.scene.collection.objects.link(o)
+        o.rotation_euler = (math.radians(90.0 - SUN_EL), 0, math.radians(SUN_AZ))
+        log('LIGHTING-V2 sun az=%.0f el=%.0f angle=%.1f energy=%.2f'
+            % (SUN_AZ, SUN_EL, SUN_ANGLE, d.energy))
+        return
     d.angle = math.radians(25)     # SHADOW-SOFT: 大角度 = 软阴影
     o = bpy.data.objects.new("Sun", d)
     bpy.context.scene.collection.objects.link(o)
@@ -220,9 +295,9 @@ def add_contact_light():
     悬浮。大面积弱顶光只增强接触区，不制造硬黑椭圆。
     """
     d = bpy.data.lights.new("ContactSky", type="AREA")
-    d.energy = float(LIGHTING['contact_energy'])
+    d.energy = float(LIGHTING.get('contact_energy'))
     d.shape = "DISK"
-    d.size = 7.0
+    d.size = float(LIGHTING['contact_size'])
     o = bpy.data.objects.new("ContactSky", d)
     bpy.context.scene.collection.objects.link(o)
     o.location = (sum(float(v['x']) for v in VEHICLES)/max(1,len(VEHICLES)),sum(float(v['y']) for v in VEHICLES)/max(1,len(VEHICLES)),10.0)
@@ -370,6 +445,7 @@ def main():
     if placed != len(VEHICLES):
         raise RuntimeError("vehicle placement failed: %d/%d" % (placed, len(VEHICLES)))
 
+    glass_count = apply_glass_fix_v2() or 0
     ground = setup_shadow_catcher()
 
     # DEPTH-EXPORT: 先渲染深度（隐藏地面避免污染 Z pass）
@@ -422,6 +498,22 @@ def main():
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGBA"
     bpy.ops.render.render(write_still=True)
+    if CFG.get('lighting_out'):
+        _effective = dict(LIGHTING, glass_materials_adjusted=glass_count,
+                          engine=sc.render.engine, device=sc.cycles.device,
+                          samples=sc.cycles.samples, view_transform=sc.view_settings.view_transform,
+                          seed=sc.cycles.seed, resolution=[sc.render.resolution_x, sc.render.resolution_y])
+        _sun = bpy.data.objects.get('Sun')
+        _contact = bpy.data.lights.get('ContactSky')
+        if _sun:
+            _effective.update(sun_energy=_sun.data.energy,
+                              sun_angle=math.degrees(_sun.data.angle),
+                              sun_az=math.degrees(_sun.rotation_euler.z),
+                              sun_el=90. - math.degrees(_sun.rotation_euler.x))
+        if _contact:
+            _effective.update(contact_energy=_contact.energy, contact_size=_contact.size)
+        with open(CFG['lighting_out'], 'w', encoding='utf-8') as _f:
+            json.dump(_effective, _f, indent=2, allow_nan=False)
     # SYNC-WRITE: 确保落盘（Blender 有时延迟写）
     import time as _time
     for _ in range(30):

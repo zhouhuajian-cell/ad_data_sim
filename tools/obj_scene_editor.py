@@ -120,7 +120,7 @@ def timeline(raw, placements):
                 events.append({'frame':fi,'type':'real_cloud_collision' if s in blocked else 'clearance_warning','targets':[i],'blocking':s in blocked,'detail':detail})
             if local['x']<2 or local['x']>200 or abs(local['y'])>25:events.append({'frame':fi,'type':'out_of_range','targets':[i],'blocking':False})
         for c in plan['pair_conflicts']:events.append({'frame':stems.index(c['stem']),'type':'synthetic_collision','targets':[c['other'],i],'blocking':True})
-        synthetic.append({'id':i,'uid':p['uid'],'size':spec['lwh'],'class':spec['class'],'points':points,'rotations':[plan['rotations_world'][s] for s in stems],'ground_support':plan['ground_support'],'route_mode':'custom_world' if p.get('route') else 'straight_world'})
+        synthetic.append({'id':i,'uid':p['uid'],'size':spec['lwh'],'class':spec['class'],'points':points,'rotations':[plan['rotations_world'][s] for s in stems],'ground_support':plan['ground_support'],'route_mode':'road_follow' if plan['track'].get('route_reference')=='road' else 'custom_world' if p.get('route') else 'straight_world','route_diagnostics':plan['track'].get('route_diagnostics')})
     vehicle_kinds={'car','suv','van','pickup','truck','bus','motorcycle','bicycle','rider','tricycle','vehicle'}
     for fi,((image,xml),s) in enumerate(zip(frames,stems)):
         data=load_frame_labels(root,xml_path=xml) or {};seen=set();rel=inv@np.asarray(poses[s],float)
@@ -143,17 +143,20 @@ def timeline(raw, placements):
     for track in synthetic:track['speed_mps']=track_speeds(stems,track['points'])
     for track in real.values():track['speed_mps']=track_speeds(stems,track['points'],window=5)
     warnings=[]
+    for plan in plans:
+        warning=(plan['track'].get('route_diagnostics') or {}).get('warning')
+        if warning:warnings.append(warning)
     for i,t in enumerate(synthetic):
         if t['ground_support']['supported_frames']<len(stems):warnings.append('目标%d有%d帧近邻地面点不足，使用时序地面估计'%(i+1,len(stems)-t['ground_support']['supported_frames']))
     for i,plan in enumerate(plans):
         far=sum(plan['lidar'][s]['x']>80 for s in stems)
         if far:warnings.append('目标%d有%d帧超过80米，远距点云和地面可能稀疏，需人工验收'%(i+1,far))
     heading_delta=ego[-1][2]-ego[0][2]
-    if abs(heading_delta)>.5:warnings.append('自车航向变化%.2f°；固定世界直线不会自动沿车道转弯，可使用推荐路线或分别编辑路径'%heading_delta)
+    if abs(heading_delta)>.5 and any(t['route_mode']=='straight_world' for t in synthetic):warnings.append('自车航向变化%.2f°；固定世界直线不会自动沿车道转弯，可使用推荐路线或分别编辑路径'%heading_delta)
     if not real:warnings.append('此片段没有可用的真实车辆3D标注，无法展示真实车轨迹；点云碰撞检查仍生效')
     if untracked:warnings.append('%d个真实标注缺少跟踪ID，仅按单帧显示，不连接轨迹'%untracked)
     if ambiguous:warnings.append('%d个同帧重复跟踪ID已跳过'%ambiguous)
-    return {'ok':True,'stems':stems,'times':[float(s)-float(stems[0]) for s in stems], 'synthetic':synthetic,'real':list(real.values()),'ego':ego,'ego_speed_mps':ego_speed_profile(poses,stems).tolist(),'ego_speed_source':'lidar_odometry','clip':os.path.basename(root),'camera':os.path.basename(os.path.dirname(frames[0][0])),'world_to_frame':transforms,'events':events,'blocked':any(e['blocking'] for e in events),'warnings':warnings,'world_frame':'first_lidar','real_source':'original_3d_labels'}
+    return {'ok':True,'stems':stems,'times':[float(s)-float(stems[0]) for s in stems], 'synthetic':synthetic,'resolved_placements':[p['track']['placement'] for p in plans],'real':list(real.values()),'ego':ego,'ego_speed_mps':ego_speed_profile(poses,stems).tolist(),'ego_speed_source':'lidar_odometry','clip':os.path.basename(root),'camera':os.path.basename(os.path.dirname(frames[0][0])),'world_to_frame':transforms,'events':events,'blocked':any(e['blocking'] for e in events),'warnings':warnings,'world_frame':'first_lidar','real_source':'original_3d_labels'}
 
 
 def recommend(raw, placements):

@@ -289,8 +289,10 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     from obj_clip_trajectory import (compute_kiss_poses,
                                      compute_xml_ego_poses, plan_tracks_3d,
                                      pose_at, stable_seed)
-    from obj_scene_lighting import estimate_lighting
-    clip_lighting=estimate_lighting(cv2.imread(frames[0][0]))
+    from obj_scene_lighting import estimate_lighting, resolve_lighting
+    clip_lighting=resolve_lighting(estimate_lighting(cv2.imread(frames[0][0])), pp.get('lighting'), bool(pp.get('hdri_enabled')))
+    from obj_daylight_post import postprocess, visible_body_alpha, audit_alpha_coverage
+    daylight_post_enabled = bool(pp.get('daylight_post', False)) and clip_lighting['version']=='v2' and clip_lighting['mode']=='day'
     print('  光照模式:',clip_lighting['mode'],'来源:首帧统计，整段固定',flush=True)
     stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in frames]
     clip_root = os.path.realpath(os.path.dirname(os.path.dirname(frames[0][0])))
@@ -332,6 +334,10 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
 
     # TURN-RIGHT-MODE: turn=左转(+9°/s) / right=右转(-9°/s)
     _tmode = pp.get("trajectory_mode")
+    # "Straight" means road-aligned travel in the UI, not a fixed global ray.
+    # Explicit hand-drawn world routes keep their original geometry.
+    if _tmode == 'straight' and pp.get('straight_reference', 'road') == 'road':
+        _tmode = 'follow_road'
     if _tmode in ("turn", "right"):
         import smooth_track as _smooth, math as _math
         _straight = _smooth.build_ego_forward_track
@@ -475,6 +481,10 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     rng = _rnd.Random(stable_seed(clip_root, cls, sp.get("uid")))
 
     n = 0
+    render_config_dir = os.path.join(out, 'render_configs')
+    lighting_dir = os.path.join(out, 'lighting')
+    os.makedirs(render_config_dir, exist_ok=True)
+    os.makedirs(lighting_dir, exist_ok=True)
     for frame_idx, (img_p, xml_n) in enumerate(frames):
         stem = os.path.splitext(os.path.basename(img_p))[0]
         clip_dir = os.path.dirname(os.path.dirname(img_p))
@@ -838,7 +848,10 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         except Exception as _e2:
             print("  [REALBOX-ERR2]", str(_e2)[:120])
 
+        alpha_path = os.path.join(out, stem + '_alpha.png')
         if not vehicles:
+            if not cv2.imwrite(alpha_path, np.zeros(raw.shape[:2], np.uint8)):
+                raise IOError('Unable to write empty alpha: ' + stem)
             # 轨迹帧被遮挡/碰撞时保留原图，避免播放器缺帧；保留真实目标BBox。
             cv2.imwrite(os.path.join(out, stem + "_obj.jpg"), raw,
                         [cv2.IMWRITE_JPEG_QUALITY, 93])
@@ -846,6 +859,8 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                       encoding="utf-8") as f:
                 json.dump({"frame": stem, "width": K["W"], "height": K["H"],
                            "objects": ann_objects, "frame_status": "track_hidden",
+                           "alpha_file": os.path.basename(alpha_path), "alpha_status": "empty_track_hidden",
+                           "postprocess": {"enabled":daylight_post_enabled,"applied":False,"reason":"no_visible_target"},
                            "telemetry":frame_info(os.path.basename(clip_root),_camera_name,stems,frame_idx,_ego_speeds[frame_idx],ann_objects,_speed_source),
                            "trajectory_mode": trajectory_mode}, f,
                           ensure_ascii=False, indent=2)
@@ -863,14 +878,17 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         # LIGHTS-PASSTHRU: 透传帧号/fps/车灯参数给 Blender
         c = {"bg": und_p, "K": K, "T": T.tolist(),"lighting":clip_lighting,
              "vehicles": vehicles, "out": fg_p,
-             "depth_npy": dep_p if gate3d and pp.get("occlusion", True) else None,
+             # DEPTH-ALL-FRAMES: 开启晴天后处理时需要每帧掩码，强制产出深度
+             "depth_npy": dep_p,  # Body depth is required independently of occlusion/postprocessing.
+             "daylight_post": daylight_post_enabled,
+             "lighting_out": os.path.join(lighting_dir, stem + ".json"),
              "hdri_enabled": bool(pp.get("hdri_enabled", False)),
              "paint_coat_enabled": bool(pp.get("paint_coat_enabled", False)),
              "frame_idx": int(frame_idx),
              "fps": float(pp.get("fps", 10.0)),
              "params": dict(pp),
              "seed": stable_seed(clip_root,"canonical_samples") & 0xFFFF}
-        cfp = os.path.join(out, "_cfg_%s.json" % stem)
+        cfp = os.path.join(render_config_dir, stem + ".json")
         with open(cfp, "w", encoding="utf-8") as f:
             json.dump(c, f, ensure_ascii=False)
 
@@ -883,7 +901,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 continue
             # Preserve light-material diagnostics from successful Blender runs.
             for line in result.stdout.decode("utf-8", "replace").splitlines():
-                if "lights f" in line or "lights surface" in line or "lights 失败" in line or "lights 未匹配" in line or "lights 未配置" in line or "灯组冲突" in line:
+                if "LIGHTING-V2" in line or "glass adjustment" in line or "lights f" in line or "lights surface" in line or "lights 失败" in line or "lights 未匹配" in line or "lights 未配置" in line or "灯组冲突" in line:
                     print("  [%s] %s" % (stem, line), flush=True)
         except Exception as e:
             print("  blender fail:", str(e)[:60])
@@ -896,10 +914,20 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             if fg is not None and fg.shape[2] == 4:
                 if fg.shape[:2] != bg.shape[:2]:
                     fg = cv2.resize(fg, (bg.shape[1], bg.shape[0]))
+                if not os.path.isfile(dep_p):
+                    raise RuntimeError('Missing body depth for rendered frame: ' + stem)
+                from obj_occlusion_3d import radial_to_camera_z
+                _depth = np.load(dep_p)
+                if _depth.shape != bg.shape[:2]:
+                    _depth = cv2.resize(_depth, (bg.shape[1], bg.shape[0]), interpolation=cv2.INTER_NEAREST)
+                sd = radial_to_camera_z(_depth, Kn)
+                rd = None
+                foreground = None
                 if gate3d and pp.get("occlusion", True) and os.path.isfile(dep_p):
                     from obj_occlusion_3d import (foreground_depth,
                                                   radial_to_camera_z,
                                                   composite)
+                    foreground = _checker.veh
                     rd, rd_stat = foreground_depth(
                         lidar_xyz, Kn, Rr, tv_, _checker.veh,
                         max_fill_px=6.0)
@@ -924,8 +952,14 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     a = fg[:, :, 3:4].astype(np.float32) / 255.0
                     comp = (fg[:, :, :3].astype(np.float32) * a +
                             bg.astype(np.float32) * (1 - a))
+                body_alpha = visible_body_alpha(fg, sd, rd, foreground,
+                                                opacity_strength=float(pp.get('opacity_strength', 1.0)))
+                if not cv2.imwrite(alpha_path, body_alpha):
+                    raise IOError('Unable to write visible body alpha: ' + stem)
+                comp = np.clip(comp, 0, 255).astype(np.uint8)
+                comp = postprocess(comp, body_alpha, enabled=daylight_post_enabled)
                 cv2.imwrite(os.path.join(out, stem + "_obj.jpg"),
-                            np.clip(comp, 0, 255).astype(np.uint8),
+                            comp,
                             [cv2.IMWRITE_JPEG_QUALITY, 93])
                 synth_objects = [o for o in ann_objects if o.get("source") == "synthetic"]
                 if len(synth_objects) == 1 and occ_stat:
@@ -946,11 +980,15 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     json.dump({"frame": stem, "width": K["W"],
                                "height": K["H"], "objects": ann_objects,
                                "frame_status": "synthetic",
+                               "alpha_file":os.path.basename(alpha_path),
+                               "alpha_status":"visible" if np.any(body_alpha) else "empty_occluded",
+                               "postprocess":{"enabled":daylight_post_enabled,"applied":bool(daylight_post_enabled and np.any(body_alpha)),
+                                               "black_floor":.06,"chroma_gain":.9},
                                "telemetry":frame_info(os.path.basename(clip_root),_camera_name,stems,frame_idx,_ego_speeds[frame_idx],ann_objects,_speed_source),
                                "trajectory_mode": trajectory_mode}, f,
                               ensure_ascii=False, indent=2, allow_nan=False)
                 n += 1
-        for p in (fg_p, cfp, dep_p, und_p):
+        for p in (fg_p, dep_p, und_p):
             try:
                 if os.path.isfile(p):
                     os.remove(p)
@@ -959,6 +997,11 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
 
     manifest = {
         "appearance_profile":clip_lighting,
+        "lighting_request":pp.get('lighting') or {},
+        "lighting_effective_dir":"lighting",
+        "render_config_dir":"render_configs",
+        "postprocess":{"enabled":daylight_post_enabled,"black_floor":.06,"chroma_gain":.9},
+        "alpha_coverage":audit_alpha_coverage(out, stems),
         "schema_version": 1, "trajectory_mode": trajectory_mode,
         "ego_pose_cache": cache_path, "source_clip": clip_root, "relative_speed_mps": relative_speed,
         "require_lidar_motion":bool(pp.get("require_lidar_motion")),
@@ -975,6 +1018,8 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     with open(os.path.join(out, "trajectory_manifest.json"), "w",
               encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
+    if not manifest['alpha_coverage']['complete']:
+        raise RuntimeError('Incomplete frame/alpha output; see trajectory_manifest.json alpha_coverage')
     print("canonical 产出 %d 帧, 轨迹模式=%s" % (n, trajectory_mode))
 
 

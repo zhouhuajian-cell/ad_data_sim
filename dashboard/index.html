@@ -176,6 +176,7 @@ function MODTAG(k){ return window.__MODTAG_IMPL(k); }
 window.__taskDetailUrl=function(job){if(/^(objtask_|gndtask_)/i.test(job||''))return '/api/taskclip/status?job='+encodeURIComponent(job);if(/^(obj_|gnd_)/i.test(job||''))return '/api/render/job?id='+encodeURIComponent(job);return window.__canQueryTsrJob(job)?'/api/tsr/job_detail?job='+encodeURIComponent(job):null;};
 window.__canQueryTsrJob=function(job){if(/^(objtask_|obj3d_|obj_|gndtask_|gnd_)/i.test(job||''))return false;var r=(window.__JOB_REG||{})[job]||{},m=String(r.module||(window.__JOB_MOD||{})[job]||'').toUpperCase();return m!=='OBJ'&&m!=='GND';};
 </script>
+<script src="/static/taskcopy.js?v=2" defer></script>
 </head>
 <body class="h-screen w-screen flex flex-col overflow-hidden text-[13px] select-none bg-darkBg">
 
@@ -10749,12 +10750,12 @@ pipe = SignRealismPipeline(cfg)`;
       return mod===(window.__taskCenterModule||'TSR');
     });
 
-    if (!keys.length) {
-      box.innerHTML = '<div style="padding:16px;color:#5C6675;font-size:12px;text-align:center">\u6682\u65e0\u4efb\u52a1\u8bb0\u5f55</div>';
-      box.style.cssText = 'background:#0B0E14;border:1px solid #1F2630;border-radius:6px;overflow:hidden;flex:0 0 auto;margin:0;height:56px';
-      var ob = $('jrBar'); if (ob) ob.remove();
-      return;
-    }
+    var tools=window.__taskRecordTools, module=window.__taskCenterModule||'TSR';
+    var totalRecords=keys.length, searchQuery=tools?tools.query(module):'';
+    if(tools&&searchQuery.trim())keys=keys.filter(function(k){
+      var hit=(window.__taskDetailCache||new Map()).get(k);
+      return tools.matches(k,REG[k],hit&&hit.data,searchQuery);
+    });
 
     var tp = Math.max(1, Math.ceil(keys.length / PAGE.size));
     if (PAGE.p >= tp) PAGE.p = tp - 1;
@@ -10769,7 +10770,7 @@ pipe = SignRealismPipeline(cfg)`;
         if(r.ok){var data=await r.json();D[key]=data;cache.set(key,{time:Date.now(),data:data});if(cache.size>100)cache.delete(cache.keys().next().value);}
       }catch(e){}
     }));
-    if(revision!==tableRenderRevision)return;
+    if(revision!==tableRenderRevision||tools&&!tools.canRender())return;
     var rows = page.map(function(k){
       var t = REG[k] || {}, d = D[k] || {};
       var mod = String(d.module || MODS[k] || (MODTAG(k)) || '').toUpperCase();
@@ -10785,7 +10786,8 @@ pipe = SignRealismPipeline(cfg)`;
       var pin = d.pin_class || '';
       var vv=t.versions||{}, vtitle=vv.platform?('平台 v'+vv.platform+' · '+mod+' v'+(vv[mod.toLowerCase()]||'未记录')):'创建时版本未记录';
       var n = d.n != null ? d.n : (t.n || 0);
-      var path = d.source_root || d.root || t.path || '';
+      var path = d.source_root || d.source || d.root || t.path || '';
+      var htmlEsc=tools?tools.esc:function(v){return String(v||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]});};
 
       var pr = PG[k] || {};
       var ph = pr.phase || t.phase || 'unknown';
@@ -10806,7 +10808,7 @@ pipe = SignRealismPipeline(cfg)`;
       return '<tr>' +
         '<td class="jt-mod" style="color:'+MC[mod]+'">'+mod+'</td>' +
         '<td class="jt-type" style="color:'+tagC+'">'+tag+'</td>' +
-        '<td class="jt-id" title="'+vtitle+'">'+k+'<br><small style="color:#94a3b8">'+(vv[mod.toLowerCase()]?'v'+vv[mod.toLowerCase()]:'版本未记录')+'</small></td>' +
+        '<td class="jt-id" data-task-copy="'+htmlEsc(k)+'" title="'+htmlEsc(k+'\n'+vtitle+'\n双击复制完整任务名称')+'">'+htmlEsc(k)+'<br><small style="color:#94a3b8">'+(vv[mod.toLowerCase()]?'v'+vv[mod.toLowerCase()]:'版本未记录')+'</small></td>' +
         '<td class="jt-cc">'+(cc ? cn(cc)+' ('+cc+')' : '-')+'</td>' +
         '<td class="jt-pin">'+(pin || '\u4e0d\u9650')+'</td>' +
         '<td class="jt-time">'+fd(st)+'</td>' +
@@ -10814,19 +10816,20 @@ pipe = SignRealismPipeline(cfg)`;
         '<td class="jt-prog"><div class="jt-bar"><i style="width:'+pc+'%;background:'+pcC+'"></i></div>' +
           '<em style="color:'+pcC+'">'+(ph==='unknown'?'待获取':ph==='stopped'?'失败':pc+'%')+'</em>'+(ph==='stopped'?'<br><button class="jt-error" data-job="'+k+'" title="'+reasonEsc+'" style="color:#fca5a5;background:none;border:0;padding:0;cursor:pointer">失败原因</button>':'')+'</td>' +
         '<td class="jt-out">'+n+unit+'</td>' +
-        '<td class="jt-path" title="'+String(path || '-').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})+'">'+String(path || '-').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})+'</td>' +
+        '<td class="jt-path" data-task-copy="'+htmlEsc(path)+'" title="'+htmlEsc(path||'-')+'">'+htmlEsc(path||'-')+'</td>' +
         '<td class="jt-act">' +
           '<button class="jt-view" data-job="'+k+'">\u67e5\u770b</button>' +
           '<button class="jt-del" data-job="'+k+'">\u5220</button>' +
         '</td></tr>';
     }).join('');
 
+    var searchSelection=tools?tools.selection():null;
     box.innerHTML =
       '<div class="jt-head">' +
         '<span class="jt-title">\u4efb\u52a1\u8bb0\u5f55</span>' +
-        '<span class="jt-count">\u5171 '+keys.length+' \u4e2a</span>' +
+        '<span class="jt-count">'+(searchQuery.trim()?'匹配 '+keys.length+' / '+totalRecords:'共 '+totalRecords+' 个')+'</span>' +
         '<span class="jt-sp"></span>' +
-
+        (tools?tools.markup(module):'') +
       '</div>' +
       '<table>' +
         '<colgroup>' +
@@ -10839,7 +10842,8 @@ pipe = SignRealismPipeline(cfg)`;
         '<th>\u6a21\u5757</th><th>\u7c7b\u578b</th><th>\u4efb\u52a1ID</th><th>\u56fd\u5bb6</th>' +
         '<th>\u6307\u5b9a\u6807\u724c</th><th>\u521b\u5efa\u65f6\u95f4</th><th>\u8017\u65f6</th>' +
         '<th>\u8fdb\u5ea6</th><th>\u4ea7\u51fa</th><th>\u6570\u636e\u8def\u5f84</th><th></th>' +
-      '</tr></thead><tbody>'+rows+'</tbody></table>';
+      '</tr></thead><tbody>'+(rows||'<tr><td colspan="11" style="text-align:center;color:#94a3b8">'+(searchQuery.trim()?'没有匹配的任务':'暂无任务记录')+'</td></tr>')+'</tbody></table>';
+    if(tools)tools.restore(box,searchSelection);
 
     var bar = $('jrBar');
     if (!bar) {
@@ -10863,7 +10867,7 @@ pipe = SignRealismPipeline(cfg)`;
       _t.style.setProperty('table-layout', 'fixed', 'important');
       _t.style.setProperty('width', '100%', 'important');
     }
-    var H = 30 + 26 + page.length * 44 + 4;
+    var H = 44 + 28 + Math.max(1,page.length) * 44 + 4;
     box.style.cssText = 'background:#0B0E14;border:1px solid #1F2630;border-radius:6px 6px 0 0;' +
       'border-bottom:none;overflow-x:hidden;overflow-y:auto;flex:0 0 auto;margin:0;' +
       'height:'+Math.min(H, 520)+'px';
@@ -10931,7 +10935,7 @@ pipe = SignRealismPipeline(cfg)`;
 
   var CSS = [
     '#jrBox{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}',
-    '#jrBox .jt-head{display:flex;align-items:center;gap:8px;padding:7px 12px;background:#0E1219;border-bottom:1px solid #1F2630}',
+    '#jrBox .jt-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 12px;background:#0E1219;border-bottom:1px solid #1F2630}',
     '#jrBox .jt-title{font-size:12px;font-weight:600;color:#D8DEE9}',
     '#jrBox .jt-count{font-size:10.5px;color:#5C6675}',
     '#jrBox .jt-sp{flex:1}',
@@ -10946,6 +10950,7 @@ pipe = SignRealismPipeline(cfg)`;
     '#jrBox tbody td{padding:10px 8px;height:44px;font-size:11.5px;line-height:20px;border-bottom:1px solid #161B24;color:#C9D1D9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}',
     '#jrBox .jt-mod{font-family:Consolas,monospace;font-weight:600;font-size:10.5px;}',
     '#jrBox .jt-type{font-size:10.5px;}',
+    '#jrBox [data-task-copy]{cursor:copy}',
     '#jrBox .jt-id{font-family:Consolas,monospace;color:#58A6FF;font-size:11px;}',
     '#jrBox .jt-cc{}',
     '#jrBox .jt-pin{color:#A371F7;font-size:10.5px;}',
@@ -10980,7 +10985,7 @@ pipe = SignRealismPipeline(cfg)`;
     var v = $('view-tasks');
     if (!v || getComputedStyle(v).display === 'none') return;
     var REG = window.__JOB_REG || {};
-    var sig = Object.keys(REG).sort().join(',') + '|' + PAGE.p + '|' + PAGE.size + '|' + (window.__taskCenterModule||'TSR');
+    var sig = Object.keys(REG).sort().join(',') + '|' + PAGE.p + '|' + PAGE.size + '|' + (window.__taskCenterModule||'TSR')+'|'+(window.__taskRecordTools?window.__taskRecordTools.query(window.__taskCenterModule):'');
     if (sig === lastSig && $('jrBox')) return;
     lastSig = sig;
     render();
@@ -17737,7 +17742,7 @@ function build(){
  panel.innerHTML='<div class="clip-task-head">OBJ 真实片段仿真</div><p class="clip-task-help">支持单clip或多clip目录；全部clip沿用下方设置，独立计算并渲染整段，输出逐帧图像与3D标注。</p>'+
  '<label class="clip-task-label">解析数据路径<input id="objClipPath" placeholder="\\\\192.168.20.206\\done_data_new\\...\\片段目录"></label>'+
  '<div class="clip-task-grid"><label class="clip-task-label">国家 / 地区 <input id="objClipCountry" list="countryCodeOptions" maxlength="2" placeholder="必填：选择或输入国家代码"></label>'+
- '<label class="clip-task-label">世界轨迹<select id="objClipMotion"><option value="random">每个目标随机直行 / 左转 / 右转</option><option value="follow_road">沿自车行驶轨迹规划</option><option value="straight">直线行驶（单目标）</option><option value="turn">平滑左转弯（单目标）</option><option value="right">平滑右转弯（单目标）</option><option value="cross_lr">横穿：左向右</option><option value="cross_rl">横穿：右向左</option></select></label></div>'+
+ '<label class="clip-task-label">世界轨迹<select id="objClipMotion"><option value="random">每个目标随机直行 / 左转 / 右转</option><option value="follow_road">沿自车行驶轨迹规划</option><option value="straight">沿道路直行（单目标）</option><option value="turn">平滑左转弯（单目标）</option><option value="right">平滑右转弯（单目标）</option><option value="cross_lr">横穿：左向右</option><option value="cross_rl">横穿：右向左</option></select></label></div>'+
  '<div class="clip-task-grid"><label class="clip-task-label">素材选择<select id="objClipAssetMode"><option value="random">随机选择素材</option><option value="manual">指定单个素材</option><option value="placements">多素材场景摆放</option></select></label><label class="clip-task-label">目标数量<select id="objClipCount"><option value="3">3 个</option><option value="2">2 个</option><option value="1">1 个</option></select></label></div>'+
  '<label class="clip-task-label">目标不透明度强度（100% 为原始效果）<input id="objClipOpacity" type="number" min="0.5" max="2" step="0.05" value="1.5"></label>'+
  '<label class="clip-task-label"><input id="objClipOncoming" type="checkbox"> 随机包含对向行驶（需人工核实对向车道）</label>'+
@@ -17856,10 +17861,11 @@ window.__deleteServerTask=async function(job){
  localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG||{}));
 };
 </script>
-<script type="module" src="/static/obj_bev3d.js?v=14"></script>
-<script src="/static/obj_scene_editor.js?v=14"></script>
+<script type="module" src="/static/obj_bev3d.js?v=18"></script>
+<script src="/static/obj_workspace_controls.js?v=1"></script>
+<script src="/static/obj_scene_editor.js?v=18"></script>
 <script src="/static/obj_scene_batch.js?v=2"></script>
-<script src="/static/obj_clip_info.js?v=1"></script>
+<script src="/static/obj_clip_info.js?v=4"></script>
 <script src="/static/studio_blendkit.js?v=1.11.0"></script>
 </body>
 </html>

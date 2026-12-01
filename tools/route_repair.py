@@ -17,7 +17,7 @@ def collision_score(plans):
 
 def repair(placements, evaluate, max_trials=64):
     group=copy.deepcopy(placements);plans=evaluate(group);initial=collision_score(plans)
-    if initial==0:return {'placements':None,'message':'当前编辑路线已通过整段碰撞检查，无需修改。世界直线不会自动沿道路转弯。','trials':0}
+    if initial==0:return {'placements':None,'message':'当前路线已通过整段碰撞检查；沿道路直行会按当前clip位姿计算，手工路线保持原形状。','trials':0}
     score=initial;changes=[];trials=0
     offsets=[(0,sign*d) for d in (.3,.6,1.,1.5,2.) for sign in (-1,1)]+[(sign*d,0) for d in (1.,2.) for sign in (-1,1)]
     # Each object moves at most once. Other objects and every speed stay fixed.

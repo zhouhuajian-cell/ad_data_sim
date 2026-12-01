@@ -92,6 +92,8 @@ def normalize_placements(placements,available=None):
     for item in placements:
         if not isinstance(item,dict) or item.get('uid') not in available:raise ValueError('摆放素材无效或已删除')
         item['speed_mode']=str(item.get('speed_mode') or 'relative')
+        item['route_reference']=item.get('route_reference') or ('world' if item.get('route') or abs(float(item.get('yaw',0.)))>1. else 'road')
+        if item['route_reference'] not in ('road','world'):raise ValueError('路线参考系无效')
         if item['speed_mode'] not in ('relative','absolute'):raise ValueError('速度模式无效')
         for key,lo,hi in [('x',2.,200.),('y',-25.,25.),('yaw',-360.,360.),('speed',-15.,55.)]:
             value=float(item.get(key,0.))
@@ -156,6 +158,7 @@ def build_obj_setup(body):
     if placements is not None:
         for spec,placement in zip(specs,placements):
             spec['placement']={k:placement[k] for k in ('x','y','yaw','speed','speed_mode')}
+            spec['placement']['route_reference']=placement['route_reference']
             if placement.get('route'):spec['placement']['route']=placement['route']
     if placements is not None:body['placements']=placements
     return dict(body=body,placements=placements,selected=selected,asset=asset,uid=uid,opacity_strength=opacity_strength,mode=mode,specs=specs)

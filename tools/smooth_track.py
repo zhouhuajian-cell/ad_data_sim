@@ -421,7 +421,20 @@ def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
     ego_speed=ego_speed_profile(poses,stems)
     accepted=[]
     for i,spec in enumerate(specs):
-        p=spec['placement']; yaw=math.radians(float(p['yaw'])); speed=float(p['speed'])
+        p=dict(spec['placement'])
+        reference=p.get('route_reference') or ('world' if p.get('route') or abs(float(p.get('yaw',0.)))>1. else 'road')
+        if reference not in ('road','world'):raise ValueError('路线参考系无效')
+        route_diagnostics={'source':'user_world_route' if p.get('route') else 'fixed_world_heading'}
+        if reference=='road':
+            from manual_route import road_aligned_route
+            observed=np.array([np.asarray(poses[s],float)[:2,3] for s in stems])
+            if len(stems)>=3 and np.sum(np.linalg.norm(np.diff(observed,axis=0),axis=1))>=5.:
+                p,route_diagnostics=road_aligned_route(poses,stems,p)
+            else:
+                # Do not invent a road direction in stationary/very short clips.
+                p.pop('route',None)
+                route_diagnostics={'source':'first_frame_heading_fallback','warning':'自车有效位移不足5米，未推断道路方向；沿首帧指定方向行驶'}
+        yaw=math.radians(float(p['yaw'])); speed=float(p['speed'])
         origin=first @ np.array([float(p['x']),float(p['y']),0.,1.])
         direction=first[:3,:3] @ np.array([math.cos(yaw),math.sin(yaw),0.])
         mode=p.get('speed_mode','absolute')
@@ -438,7 +451,8 @@ def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
                 v=first@np.array([q[0],q[1],0.,1.]);forward=first[:3,:3]@np.array([math.cos(a),math.sin(a),0.])
                 positions[s]=(float(v[0]),float(v[1]),math.atan2(forward[1],forward[0])-math.pi)
         track={'positions':positions,'lateral_m':p['y'],'offset_m':p['x'],
-               'motion':'manual_world','trajectory_kind':'manual_world','world_frame':'first_lidar','placement':dict(p)}
+               'motion':'manual_world','trajectory_kind':'manual_world','world_frame':'first_lidar','placement':dict(p),
+               'route_reference':reference,'route_diagnostics':route_diagnostics}
         local=world_to_lidar(track,poses,stems)
         ground,ground_info=manual_ground_heights(poses,stems,local,planes,return_diagnostics=True,world_positions=positions)
         from obj_ground_pose import ground_rotation
