@@ -80,7 +80,7 @@ def assets():
         if not os.path.isfile(a.get('path','')):continue
         profile=lamp_profiles.get(a['uid'])
         if profile and profile.get('model_sha256')!=a.get('model_sha256'):profile=None
-        out.append({'uid':a['uid'],'class':a['true_class'],'lwh':a.get('lwh'),'lamp_profile':profile})
+        out.append({'uid':a['uid'],'class':a['true_class'],'lwh':a.get('lwh'),'model_revision':a.get('model_sha256'),'lamp_profile':profile})
     return out
 
 def normalize_placements(placements,available=None):
@@ -170,7 +170,13 @@ def start(body, defer=False):
     # START-GND-BRANCH: GND 走独立分支
     if str(body.get('module') or 'obj').lower()=='gnd':
         return _start_gnd(body,source)
+    if (body.get('preview_first_frame') is True and not body.get('placements')
+            and (body.get('asset_mode') == 'random' or body.get('trajectory', 'random') == 'random')):
+        raise ValueError('正式效果预览需要确定的素材与轨迹，请摆放目标或关闭随机选项')
     setup=build_obj_setup(body);body=setup['body'];placements=setup['placements'];selected=setup['selected'];asset=setup['asset'];uid=setup['uid'];opacity_strength=setup['opacity_strength'];mode=setup['mode'];specs=setup['specs']
+    lighting_mode = body.get('lighting_mode')
+    if lighting_mode is not None and lighting_mode not in ('day', 'night', 'overcast'):
+        raise ValueError('lighting_mode 须为 day、night 或 overcast')
     require_lidar=bool(body.get('require_lidar_motion',placements is not None))
     if require_lidar:
         from label_gate import list_clip_frames
@@ -185,13 +191,21 @@ def start(body, defer=False):
     job='objtask_'+time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:6]
     out=os.path.join(OUT,job);os.makedirs(out)
     cfg={'batch':batch,'clip':clip,'out':out,'params':{'cls':asset['class'],'asset_id':uid,'asset_specs':specs, 'count':len(selected),'dist_min':12,'dist_max':30,'lat':3.5,'lateral_candidates':([0.0,-3.5,3.5] if mode in ('random','follow_road') else [0.0]),'contact_sink_m':0,'occlusion':True,'opacity_strength':opacity_strength,'require_lidar_motion':require_lidar,'world_speed_mps':8.0,'relative_speed_mps':1.0,'trajectory_mode':mode,'lights':{'enabled':True,'target':'driving','brightness':1.0,'mode':'steady'}}}
+    if lighting_mode is not None:
+        cfg['params']['lighting'] = {'mode': lighting_mode}
+    preview = body.get('preview_first_frame') is True
+    if preview:
+        cfg['params']['preview_first_frame'] = True
     config=os.path.join(out,'config.json');json.dump(cfg,open(config,'w'),ensure_ascii=False)
-    meta={'job':job,'source':str(body['path']),'country':str(body.get('country') or ''),'trajectory':mode,'asset_ids':[a['uid'] for a in selected],'asset_specs':specs,'frames':source['frames'],'created':time.time(),'versions':versions(),'module':'obj','batch':batch,'clip':clip}
+    frames = 1 if preview else source['frames']
+    meta={'job':job,'source':str(body['path']),'country':str(body.get('country') or ''),'trajectory':mode,'asset_ids':[a['uid'] for a in selected],'asset_specs':specs,'frames':frames,'created':time.time(),'versions':versions(),'module':'obj','batch':batch,'clip':clip}
+    if preview:
+        meta['preview_first_frame'] = True
     json.dump(meta,open(os.path.join(out,'task.json'),'w'),ensure_ascii=False)
     meta.update(pid=0,deferred=True,batch_parent=body.get('batch_parent'),scene_template_hash=body.get('scene_template_hash'))
     json.dump(meta,open(os.path.join(out,'task.json'),'w'),ensure_ascii=False)
     if not defer:launch_deferred(job)
-    return {'ok':True,'job':job,'frames':source['frames'],'out':out,'batch':batch,'clip':clip,'module':('gnd' if str(body.get('module') or '').lower()=='gnd' else 'obj')}
+    return {'ok':True,'job':job,'frames':frames,'first':source['first'],'out':out,'batch':batch,'clip':clip,'module':('gnd' if str(body.get('module') or '').lower()=='gnd' else 'obj')}
 
 def _start_gnd(body,source):
     """GND 片段任务：标线材质 + 车道数 + 渲染模式"""
@@ -318,19 +332,44 @@ def status(job):
     return {'ok':True,'job':job,'state':state,'error':error,'frames':meta['frames'],'done':n,'synthetic':manifest.get('frames_rendered') if manifest else None,'out':out,'batch':cfg.get('batch') or meta.get('batch') or '', 'clip':cfg.get('clip') or meta.get('clip') or '', 'module':meta.get('module','obj')}
 
 
+
+
+def _elapsed_s(job_dir, created):
+    """ELAPSED-ADD: 任务耗时（秒）= 最近产出时间 - 创建时间。"""
+    try:
+        if not created:
+            return None
+        newest = 0.0
+        for name in ('summary.json', 'trajectory_manifest.json', 'task.json'):
+            p = os.path.join(job_dir, name)
+            if os.path.isfile(p):
+                newest = max(newest, os.path.getmtime(p))
+        try:
+            newest = max(newest, os.path.getmtime(job_dir))
+        except OSError:
+            pass
+        if newest <= 0:
+            return None
+        return round(max(0.0, newest - float(created)), 1)
+    except Exception:
+        return None
+
+
 def list_gnd_tasks(module='gnd'):
     """最近的 GND 片段任务，供不同浏览器查看服务器已有结果。"""
     result=[]
     if not os.path.isdir(OUT): return result
     if module == 'tsr': return list_tsr_tasks()
     if module not in ('gnd','obj'): raise ValueError('无效模块')
-    names=sorted((x for x in os.listdir(OUT) if re.fullmatch(module+r'task_\d{8}_\d{6}_[0-9a-f]{6}',x)),reverse=True)[:100]
+    names=sorted((x for x in os.listdir(OUT) if re.fullmatch(module+r'task_\d{8}_\d{6}_[0-9a-f]{6}',x)),reverse=True)
+    if module != 'gnd': names=names[:100]
     for job in names:
         try:
             with open(os.path.join(OUT,job,'task.json'),encoding='utf8') as f: meta=json.load(f)
             v=status(job)
             result.append({'job':job,'state':v['state'],'frames':v['frames'],'done':v['done'],
-                'created':meta.get('created'),'country':meta.get('country',''),
+                'created':meta.get('created'),'elapsed':_elapsed_s(os.path.join(OUT,job),meta.get('created')),
+                'country':meta.get('country',''),
                 'mode':meta.get('marking_mode','add'),'source':meta.get('source',''), 'batch':v['batch'], 'clip':v['clip'], 'module':module,'versions':meta.get('versions'),'error':v.get('error')})
         except (OSError,ValueError,KeyError,TypeError):
             continue

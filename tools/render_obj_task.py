@@ -290,9 +290,29 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                                      compute_xml_ego_poses, plan_tracks_3d,
                                      pose_at, stable_seed)
     from obj_scene_lighting import estimate_lighting, resolve_lighting
-    clip_lighting=resolve_lighting(estimate_lighting(cv2.imread(frames[0][0])), pp.get('lighting'), bool(pp.get('hdri_enabled')))
+    estimated_lighting = estimate_lighting(cv2.imread(frames[0][0]))
+    lighting_request = dict(pp.get('lighting') or {})
+    requested_mode = lighting_request.get('mode', estimated_lighting['mode'])
+    default_profile = 'soft_day' if requested_mode == 'day' else 'legacy'
+    if pp.get('fusion_profile', default_profile) == 'soft_day':
+        preset = dict(mode='day', version='v2', sun_energy=.28, sun_angle=30., contact_energy=0.)
+        preset.update(lighting_request)
+        lighting_request = preset
+        pp = dict(pp)
+        pp.setdefault('daylight_post', True)
+        pp.setdefault('wheel_motion', True)
+        pp.setdefault('soft_glass', True)
+    clip_lighting = resolve_lighting(estimated_lighting,
+                                     lighting_request, bool(pp.get('hdri_enabled')))
     from obj_daylight_post import postprocess, visible_body_alpha, audit_alpha_coverage
     daylight_post_enabled = bool(pp.get('daylight_post', False)) and clip_lighting['version']=='v2' and clip_lighting['mode']=='day'
+    from obj_adaptive_appearance import estimate_profile, apply_profile
+    appearance = {'enabled': False, 'reason': 'existing_profile', 'samples': 0}
+    if daylight_post_enabled and pp.get('adaptive_appearance', True) is True:
+        indices = np.unique(np.linspace(0, len(frames)-1, min(7, len(frames)), dtype=int))
+        appearance = estimate_profile(cv2.imread(frames[i][0]) for i in indices)
+    pp = dict(pp, adaptive_appearance=appearance['enabled'])
+    print('OBJ appearance:', appearance, flush=True)
     print('  光照模式:',clip_lighting['mode'],'来源:首帧统计，整段固定',flush=True)
     stems = [os.path.splitext(os.path.basename(p))[0] for p, _ in frames]
     clip_root = os.path.realpath(os.path.dirname(os.path.dirname(frames[0][0])))
@@ -485,7 +505,9 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
     lighting_dir = os.path.join(out, 'lighting')
     os.makedirs(render_config_dir, exist_ok=True)
     os.makedirs(lighting_dir, exist_ok=True)
-    for frame_idx, (img_p, xml_n) in enumerate(frames):
+    previous_lidar_context = None
+    preview_first_frame = pp.get('preview_first_frame') is True
+    for frame_idx, (img_p, xml_n) in enumerate(frames[:1] if preview_first_frame else frames):
         stem = os.path.splitext(os.path.basename(img_p))[0]
         clip_dir = os.path.dirname(os.path.dirname(img_p))
         # XML-STEM-FIX: 同名 XML 自动补齐（优先 _align 目录）
@@ -528,10 +550,11 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
 
         # Blender 是针孔相机；统一使用保持原 K 的去畸变画面。
         dist = np.asarray(cam.get("distortion") or [], np.float64)
-        und_p = os.path.join(out, "_und_%s.jpg" % stem)
+        und_p = os.path.join(out, "_und_%s.png" % stem)
         if dist.size:
             raw = cv2.undistort(raw, Kn, dist, None, Kn)
-        cv2.imwrite(und_p, raw, [cv2.IMWRITE_JPEG_QUALITY, 96])
+        if not cv2.imwrite(und_p, raw):
+            raise IOError('Unable to write lossless background: ' + stem)
 
         # 同 stem LiDAR + 当前帧地面，供 3D 碰撞与遮挡共同使用。
         lidar_xyz, plane = None, None
@@ -547,6 +570,12 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     plane = None
         except Exception as e:
             print("  [%s] LiDAR/地面不可用: %s" % (stem, str(e)[:80]))
+
+        temporal_lidar_support = previous_lidar_context
+        if lidar_xyz is not None:
+            previous_lidar_context = (stem, lidar_xyz)
+        else:
+            previous_lidar_context = None
 
         # 每帧重算语义掩码；模型对象复用，禁止复用首帧掩码。
         vehicles = []
@@ -725,6 +754,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         # 逐目标生成 3D 八角点及投影框；可见框在合成后进一步收紧。
         ann_objects = []
         occ_stat = None
+        rd_stat = None
         for v in vehicles:
             L, Wd, Hh = [float(q) for q in v["size"]]
             cx, cy = float(v["x"]), float(v["y"])
@@ -854,7 +884,9 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 raise IOError('Unable to write empty alpha: ' + stem)
             # 轨迹帧被遮挡/碰撞时保留原图，避免播放器缺帧；保留真实目标BBox。
             cv2.imwrite(os.path.join(out, stem + "_obj.jpg"), raw,
-                        [cv2.IMWRITE_JPEG_QUALITY, 93])
+                        [cv2.IMWRITE_JPEG_QUALITY, 98,
+                         cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+                         cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
             with open(os.path.join(ann_dir, stem + ".json"), "w",
                       encoding="utf-8") as f:
                 json.dump({"frame": stem, "width": K["W"], "height": K["H"],
@@ -928,20 +960,30 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                                                   radial_to_camera_z,
                                                   composite)
                     foreground = _checker.veh
+                    prior_xyz, prior_transform = None, None
+                    if temporal_lidar_support is not None:
+                        prior_stem, cloud = temporal_lidar_support
+                        if 0. < float(stem)-float(prior_stem) <= .15:
+                            prior_xyz = cloud
+                            prior_transform = np.linalg.inv(ego_poses[stem]) @ ego_poses[prior_stem]
                     rd, rd_stat = foreground_depth(
                         lidar_xyz, Kn, Rr, tv_, _checker.veh,
-                        max_fill_px=6.0)
+                        max_fill_px=6.0, previous_xyz=prior_xyz,
+                        previous_to_current=prior_transform)
                     _depth = np.load(dep_p)
                     if _depth.shape != bg.shape[:2]:
                         _depth = cv2.resize(_depth, (bg.shape[1], bg.shape[0]), interpolation=cv2.INTER_NEAREST)
                     sd = radial_to_camera_z(_depth, Kn)
                     comp, occ_stat = composite(bg, fg, sd, rd, _checker.veh, harmonizer=harmonizer,
-                                               opacity_strength=float(pp.get("opacity_strength", 1.0)))
+                                               opacity_strength=float(pp.get("opacity_strength", 1.0)),
+                                               unknown_policy='retain_unverified')
                     if clip_lighting['mode']=='night' and (pp.get('lights') or {}).get('enabled',True):
                         from obj_surface_lights import add_lamp_glow
                         _valid=np.isfinite(sd)&(sd>.05)&(sd<200.)
                         _real_ok=np.isfinite(rd)&(rd>.05)
-                        _allowed=(~_checker.veh.astype(bool))|(_valid&_real_ok&(sd<rd-.35))
+                        from obj_occlusion_3d import visibility_gate
+                        _allowed, _ = visibility_gate(sd, rd, _checker.veh,
+                                                      unknown_policy='retain_unverified')
                         comp=add_lamp_glow(comp,fg,_allowed,_valid,vehicles,Kn,Rr,tv_)
                     print("  [%s] 3D门禁+遮挡 visible=%.3f lidar=%d" % (
                         stem, occ_stat["visible_ratio"], rd_stat["samples"]))
@@ -953,14 +995,18 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                     comp = (fg[:, :, :3].astype(np.float32) * a +
                             bg.astype(np.float32) * (1 - a))
                 body_alpha = visible_body_alpha(fg, sd, rd, foreground,
-                                                opacity_strength=float(pp.get('opacity_strength', 1.0)))
+                                                opacity_strength=float(pp.get('opacity_strength', 1.0)),
+                                                unknown_policy='retain_unverified')
                 if not cv2.imwrite(alpha_path, body_alpha):
                     raise IOError('Unable to write visible body alpha: ' + stem)
                 comp = np.clip(comp, 0, 255).astype(np.uint8)
                 comp = postprocess(comp, body_alpha, enabled=daylight_post_enabled)
+                comp = apply_profile(comp, body_alpha, sd, appearance)
                 cv2.imwrite(os.path.join(out, stem + "_obj.jpg"),
                             comp,
-                            [cv2.IMWRITE_JPEG_QUALITY, 93])
+                            [cv2.IMWRITE_JPEG_QUALITY, 98,
+                             cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+                             cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
                 synth_objects = [o for o in ann_objects if o.get("source") == "synthetic"]
                 if len(synth_objects) == 1 and occ_stat:
                     synth = synth_objects[0]
@@ -982,6 +1028,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                                "frame_status": "synthetic",
                                "alpha_file":os.path.basename(alpha_path),
                                "alpha_status":"visible" if np.any(body_alpha) else "empty_occluded",
+                               "occlusion":occ_stat, "real_depth_support":rd_stat,
                                "postprocess":{"enabled":daylight_post_enabled,"applied":bool(daylight_post_enabled and np.any(body_alpha)),
                                                "black_floor":.06,"chroma_gain":.9},
                                "telemetry":frame_info(os.path.basename(clip_root),_camera_name,stems,frame_idx,_ego_speeds[frame_idx],ann_objects,_speed_source),
@@ -995,13 +1042,26 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             except Exception:
                 pass
 
+    occlusion_review = []
+    for _stem in stems:
+        _ap = os.path.join(ann_dir, _stem + '.json')
+        if os.path.isfile(_ap):
+            with open(_ap, encoding='utf8') as _f:
+                _occ = (json.load(_f).get('occlusion') or {})
+            if _occ.get('unverified_visible_pixels', 0):
+                occlusion_review.append({'frame':_stem, 'pixels':_occ['unverified_visible_pixels']})
     manifest = {
+        "occlusion_policy":"retain_unverified",
+        "occlusion_review_required":occlusion_review,
+        "training_blockers":['occlusion_depth_unresolved'] if occlusion_review else [],
+        "image_encoding":{"background":"lossless_png", "output":"jpeg_98_444"},
         "appearance_profile":clip_lighting,
         "lighting_request":pp.get('lighting') or {},
+        "adaptive_appearance": appearance,
         "lighting_effective_dir":"lighting",
         "render_config_dir":"render_configs",
         "postprocess":{"enabled":daylight_post_enabled,"black_floor":.06,"chroma_gain":.9},
-        "alpha_coverage":audit_alpha_coverage(out, stems),
+        "alpha_coverage":audit_alpha_coverage(out, stems[:1] if preview_first_frame else stems),
         "schema_version": 1, "trajectory_mode": trajectory_mode,
         "ego_pose_cache": cache_path, "source_clip": clip_root, "relative_speed_mps": relative_speed,
         "require_lidar_motion":bool(pp.get("require_lidar_motion")),
@@ -1009,7 +1069,8 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         "ego_speed_source":"lidar_odometry" if trajectory_mode.startswith("kiss") else trajectory_mode,
         "track_count": len(plans), "target_trajectory_kind": _tmode,
         "asset_motions": [{'uid':a['sprite']['uid'],'class':a['class'],'motion':a.get('motion','straight'),'direction':a.get('direction','same')} for a in asset_specs],
-        "plan_precheck": [p.get("precheck") for p in plans], "frames_requested": len(frames),
+        "plan_precheck": [p.get("precheck") for p in plans], "frames_requested": 1 if preview_first_frame else len(frames),
+        "preview_first_frame": preview_first_frame,
         "frames_rendered": n, "records": trajectory_records,
         "ground_diagnostics": [p.get("ground_support") for p in plans],
         "training_eligible": False,

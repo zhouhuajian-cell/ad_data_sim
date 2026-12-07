@@ -69,17 +69,17 @@ def setup_scene():
     sc.render.resolution_y = K["H"]
     # Small road users lose recognisable details when half-resolution renders
     # are enlarged back to 4K. Keep full-clip settings stable across frames.
-    _detail_classes = {"pedestrian", "rider", "bicycle", "tricycle"}
+    _detail_classes = {"pedestrian", "rider", "bicycle", "tricycle", "motorcycle"}
     _high_detail = any(str(v.get("class", "")).lower() in _detail_classes
                        for v in VEHICLES)
     sc.render.resolution_percentage = 100
     sc.render.film_transparent = True
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGBA"
-    sc.cycles.samples = 48 if LIGHTING.get('mode')=='night' else 32
+    sc.cycles.samples = (192 if LIGHTING.get('mode') == 'night' else 128) if _high_detail else (48 if LIGHTING.get('mode')=='night' else 32)
     sc.cycles.seed=int(YEARS)
     sc.cycles.use_animated_seed=False
-    sc.cycles.use_denoising = True
+    sc.cycles.use_denoising = not _high_detail
     sc.render.filter_size=.75
     sc.view_settings.view_transform='AgX'
     sc.view_settings.exposure=float(LIGHTING.get('exposure',0.))
@@ -136,7 +136,7 @@ def setup_scene():
         log('LIGHTING-V2 sky diffuse=%.2f glossy=%.2f' % (SKY_DIFFUSE, SKY_GLOSSY))
         return sc
 
-    if CFG.get('hdri_enabled', False) and LIGHTING.get('mode')!='night':
+    if CFG.get('hdri_enabled', False) and LIGHTING.get('mode') == 'day':
         path=LIGHTING.get('hdri_path') or '/data/assets_global/HDRI/urban_street_01_1k.hdr'
         if os.path.isfile(path):
             env=w.node_tree.nodes.new('ShaderNodeTexEnvironment')
@@ -149,7 +149,7 @@ def setup_scene():
     return sc
 
 
-def apply_glass_fix_v2():
+def apply_glass_fix_v2(soft_glass=False):
     """LIGHTING-V2-GLASS: 修正 GLB 死黑玻璃（IOR/Coat/深色底），让后挡风反射天空。"""
     if not LIGHTING_V2:
         return
@@ -166,13 +166,13 @@ def apply_glass_fix_v2():
             continue
         try:
             if not bsdf.inputs['Roughness'].is_linked:
-                bsdf.inputs['Roughness'].default_value = 0.05
+                bsdf.inputs['Roughness'].default_value = 0.12 if soft_glass else 0.05
             if 'IOR' in bsdf.inputs and not bsdf.inputs['IOR'].is_linked:
                 bsdf.inputs['IOR'].default_value = 1.52
             if 'Coat Weight' in bsdf.inputs and not bsdf.inputs['Coat Weight'].is_linked:
                 bsdf.inputs['Coat Weight'].default_value = 1.0
             if 'Coat Roughness' in bsdf.inputs and not bsdf.inputs['Coat Roughness'].is_linked:
-                bsdf.inputs['Coat Roughness'].default_value = 0.03
+                bsdf.inputs['Coat Roughness'].default_value = 0.10 if soft_glass else 0.03
             n += 1
         except Exception as exc:
             log('glass adjustment skipped %s: %s' % (mat.name, exc))
@@ -303,6 +303,82 @@ def add_contact_light():
     o.location = (sum(float(v['x']) for v in VEHICLES)/max(1,len(VEHICLES)),sum(float(v['y']) for v in VEHICLES)/max(1,len(VEHICLES)),10.0)
     # Area light 默认沿局部 -Z 发光，零旋转即垂直照向路面。
     o.rotation_euler = (0.0, 0.0, 0.0)
+
+
+def animate_wheels(scene, placed):
+    from mathutils import Quaternion
+    from math import hypot
+    count = 0
+    for (objects, uid), vehicle in zip(placed, VEHICLES):
+        if uid not in ('ext_cf1e1ab6fbb6', 'ext_9c8cfe3507e5'):
+            continue
+        speed = hypot(*vehicle.get('velocity_xy', (0, 0)))
+        axis = vehicle_rotation(vehicle).to_3x3() @ Vector((0, 1, 0))
+        for wheel in objects:
+            prefixes = ('wheel_',) if uid == 'ext_cf1e1ab6fbb6' else tuple('ford_bronco17.00%d_' % i for i in range(1,5))
+            if not wheel.name.lower().startswith(prefixes):
+                continue
+            bounds = [Vector(p) for p in wheel.bound_box]
+            center = Vector([(min(p[i] for p in bounds)+max(p[i] for p in bounds))/2 for i in range(3)])
+            world = wheel.matrix_world.copy()
+            hub = world @ center
+            sz = [world @ p for p in bounds]
+            radius = (max(p.z for p in sz)-min(p.z for p in sz))/2
+            if not .15 < radius < .6:
+                raise RuntimeError('wheel radius outside expected bounds: '+wheel.name)
+            # 10 Hz source frames, 10 ms trial exposure. Only wheels are animated.
+            angle = speed * .010 / radius
+            wheel.data = wheel.data.copy()
+            wheel.data.transform(Matrix.Translation(-center))
+            base = Matrix.Translation(hub) @ world.to_3x3().to_4x4()
+            wheel.rotation_mode = 'QUATERNION'
+            for frame, sign in ((.5,-1),(1.5,1)):
+                rotated = Quaternion(axis, sign*angle/2).to_matrix().to_4x4()
+                wheel.matrix_world = Matrix.Translation(hub) @ rotated @ Matrix.Translation(-hub) @ base
+                wheel.keyframe_insert('rotation_quaternion', frame=frame)
+                wheel.keyframe_insert('location', frame=frame)
+            for curve in wheel.animation_data.action.fcurves:
+                for key in curve.keyframe_points:
+                    key.interpolation = 'LINEAR'
+            count += 1
+    if count == 0:
+        return 0
+    if count != 4:
+        raise RuntimeError('Expected four isolated wheels, found %d' % count)
+    scene.frame_set(1)
+    scene.render.motion_blur_shutter = 1.0
+    scene.render.use_motion_blur = True
+    log('WHEEL-MOTION: %d wheels, 10 ms trial exposure' % count)
+    return count
+
+
+def bronco_wheel_finish(objects):
+    replacements = {}
+    for obj in objects:
+        if not obj.name.startswith(tuple('ford_bronco17.00%d_' % i for i in range(1,6))):
+            continue
+        for slot in obj.material_slots:
+            original = slot.material
+            if original is None or not original.use_nodes:
+                continue
+            key = original.name.lower()
+            if key not in ('rough chrome', 'rim'):
+                continue
+            if key not in replacements:
+                mat = original.copy()
+                mat.name = 'Bronco trial ' + original.name
+                shader = next(n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+                value = .16 if key == 'rough chrome' else .055
+                for name, target in (('Base Color', (value,value,value,1)),
+                                     ('Metallic', .4), ('Roughness', .58)):
+                    port = shader.inputs[name]
+                    for link in list(port.links):
+                        mat.node_tree.links.remove(link)
+                    port.default_value = target
+                replacements[key] = mat
+            slot.link = 'OBJECT'
+            slot.material = replacements[key]
+    return len(replacements)
 
 
 def main():
@@ -445,7 +521,12 @@ def main():
     if placed != len(VEHICLES):
         raise RuntimeError("vehicle placement failed: %d/%d" % (placed, len(VEHICLES)))
 
-    glass_count = apply_glass_fix_v2() or 0
+    params = CFG.get('params') or {}
+    supported_asset = len(VEHICLES) == 1 and VEHICLES[0]['uid'] == 'ext_cf1e1ab6fbb6'
+    soft_glass = supported_asset and params.get('soft_glass') is True
+    bronco_profile = len(VEHICLES) == 1 and VEHICLES[0]['uid'] == 'ext_9c8cfe3507e5' and params.get('adaptive_appearance') is True
+    bronco_materials = bronco_wheel_finish(_PLACED[0][0]) if bronco_profile else 0
+    glass_count = apply_glass_fix_v2(soft_glass) or 0
     ground = setup_shadow_catcher()
 
     # DEPTH-EXPORT: 先渲染深度（隐藏地面避免污染 Z pass）
@@ -497,11 +578,16 @@ def main():
     sc.render.filepath = OUT
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_mode = "RGBA"
+    wheel_count = 0
+    if (supported_asset or bronco_profile) and params.get('wheel_motion') is True:
+        wheel_count = animate_wheels(sc, _PLACED)
     bpy.ops.render.render(write_still=True)
     if CFG.get('lighting_out'):
         _effective = dict(LIGHTING, glass_materials_adjusted=glass_count,
                           engine=sc.render.engine, device=sc.cycles.device,
-                          samples=sc.cycles.samples, view_transform=sc.view_settings.view_transform,
+                          samples=sc.cycles.samples, denoising=sc.cycles.use_denoising,
+                          soft_glass=soft_glass, wheel_motion_count=wheel_count, bronco_wheel_materials=bronco_materials,
+                          view_transform=sc.view_settings.view_transform,
                           seed=sc.cycles.seed, resolution=[sc.render.resolution_x, sc.render.resolution_y])
         _sun = bpy.data.objects.get('Sun')
         _contact = bpy.data.lights.get('ContactSky')

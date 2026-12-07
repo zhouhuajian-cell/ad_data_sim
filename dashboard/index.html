@@ -2309,6 +2309,16 @@ msg;
           lenVal.textContent = this.value + ' m';
         };
 
+        window.addEventListener('studio-edit-asset', function(event){
+          var d=event.detail;_task=d.task;invalidatePreview();_curUid=d.uid;uidEl.value=d.uid;
+          clsSel.value=d.cls;clsSel.dispatchEvent(new Event('change'));
+          dimMode.value='proportional';axisEl.value='x';lenEl.value=(d.lwh||[8.5])[0];lenVal.textContent=lenEl.value+' m';
+          yawEl.value=d.yaw||0;yawVal.textContent=yawEl.value+'°';dimInputs.forEach(function(e){e.value='';});
+          params.style.display='block';btnOk.textContent='保存此素材';
+          document.getElementById('stuSource').value=d.source||'';document.getElementById('stuLicense').value=d.license||'';
+          setStatus('正在校正已有素材 '+d.uid+'；先应用预览，再保存此素材');
+          btnPrev.click();
+        });
         window.addEventListener('studio-blendkit-import', function(event){
           var d=event.detail; _task=d.studio_task; invalidatePreview();
           if(d.suggested_class && Array.from(clsSel.options).some(function(o){return o.value===d.suggested_class;})){clsSel.value=d.suggested_class;clsSel.dispatchEvent(new Event('change'));}
@@ -2538,7 +2548,7 @@ msg;
                 return;
               }
               _version = ''; btnOk.disabled = true;
-              setStatus('入库成功！刷新素材库即可看到', '#3FB950');
+              setStatus('素材已保存，模型版本已更新', '#3FB950');window.dispatchEvent(new CustomEvent('obj-asset-updated',{detail:d}));
               var bd = document.getElementById('studioBadge');
               if (bd) bd.textContent = '✓';
             })
@@ -14826,6 +14836,10 @@ LatestRequest.prototype.run = async function(fetcher, apply){
   window.__showManualRenderJob = async function(rec){
     if(!rec)return;
     if(rec.state!=='done'){alert(rec.state==='failed'?'任务失败：'+(rec.err||'请查看日志'):'任务仍在排队或渲染中');return;}
+    if(rec.kind==='gnd' && rec.image_url){
+      window.open(rec.image_url,'_blank','noopener');
+      return;
+    }
     try{
       if(window.__navShow2)window.__navShow2('workbench');
       if(rec.kind==='tsr'){
@@ -17338,6 +17352,9 @@ LatestRequest.prototype.run = async function(fetcher, apply){
               <button id="delivCheck" style="background:#1f6feb;color:#fff;border:0;
                       border-radius:6px;padding:7px 16px;font-size:12px;
                       cursor:pointer;white-space:nowrap">检查</button>
+              <button id="delivBrowse" style="background:#21262d;color:#c9d1d9;border:1px solid #30363d;
+                      border-radius:6px;padding:7px 14px;font-size:12px;
+                      cursor:pointer;white-space:nowrap">浏览…</button>
             </div>
             <div id="delivCheckMsg" style="font-size:11px;color:#5c6675;height:16px"></div>
           </div>
@@ -17542,25 +17559,29 @@ window.ThumbDropdown = function(container, opts){
   async function sync(){
     if(busy)return; busy=true;
     try{
-      var responses=await Promise.all(['gnd','obj','tsr'].map(function(m){return fetch('/api/taskclip/list?module='+m,{cache:'no-store'});}));
-      var data=await Promise.all(responses.map(function(r){return r.json();}));
-      if(responses.some(function(r){return !r.ok})||data.some(function(d){return !d.ok||!Array.isArray(d.tasks)}))return;
-      var tasks=data[0].tasks.concat(data[1].tasks,data[2].tasks);
-      var mr=await Promise.all(['gnd','obj','tsr'].map(function(m){return fetch('/api/render/jobs?module='+m,{cache:'no-store'}).then(function(r){return r.ok?r.json():{tasks:[]};}).catch(function(){return {tasks:[]};});}));
-      mr.forEach(function(d){(d.tasks||[]).forEach(function(x){tasks.push({job:x.id,module:x.kind,state:x.state,created:x.t0,frames:x.total||0,done:x.n||0,output_count:x.n||0,source:x.source||'',country:x.country||'',error:x.err||'',versions:x.versions,manual:true,manualData:x});});});
+      async function fetchTasks(url){
+        try{
+          var response=await fetch(url,{cache:'no-store'});
+          if(!response.ok)return [];
+          var data=await response.json();
+          return Array.isArray(data.tasks)?data.tasks:[];
+        }catch(e){return [];}
+      }
+      var modules=['gnd','obj','tsr'];
+      var feeds=await Promise.all(modules.map(function(m){return fetchTasks('/api/taskclip/list?module='+m);})
+        .concat(modules.map(function(m){return fetchTasks('/api/render/jobs?module='+m);})));
+      var tasks=feeds[0].concat(feeds[1],feeds[2]);
+      feeds.slice(3).forEach(function(records){records.forEach(function(x){tasks.push({job:x.id,module:x.kind,state:x.state,created:x.t0,frames:x.total||0,done:x.n||0,output_count:x.n||0,source:x.source||'',country:x.country||'',error:x.err||'',versions:x.versions,manual:true,manualData:x});});});
       window.__JOB_REG=window.__JOB_REG||{};window.__JOB_MOD=window.__JOB_MOD||{};window.__PROG_CACHE=window.__PROG_CACHE||{};
-      var seen={};try{seen=JSON.parse(localStorage.getItem('psim.gnd.imported')||'{}')||{}}catch(e){}
       var changed=false;
       tasks.forEach(function(t){
         if(!t.job)return;
         var module=t.module||(/^objtask_/i.test(t.job)?'obj':'gnd'), mod=module.toUpperCase();
         var reg=window.__JOB_REG[t.job];
-        if(!reg&&!seen[t.job]){
+        if(!reg){
           reg={id:t.job,module:mod,type:'render',started:(Number(t.created)||0)*1000,ended:0,n:0,phase:t.state,country:t.country||'',path:t.source||''};
           window.__JOB_REG[t.job]=reg;window.__JOB_MOD[t.job]=mod;changed=true;
         }
-        seen[t.job]=true;
-        if(!reg)return;
         if(!reg.path && t.source){reg.path=t.source;changed=true;}
         if(!reg.country && t.country){reg.country=t.country;changed=true;}
         if(t.manual){reg.manual=true;reg.manualData=t.manualData;}
@@ -17571,7 +17592,7 @@ window.ThumbDropdown = function(container, opts){
         reg.phase=phase;reg.n=output;reg.error=t.error||'';
         window.__PROG_CACHE[t.job]={phase:phase,total:Number(t.frames)||0,done:n,error:t.error||''};
       });
-      try{localStorage.setItem('psim.gnd.imported',JSON.stringify(seen));if(changed)localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG));}catch(e){}
+      try{if(changed)localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG));}catch(e){}
       if(changed&&window.__jtRender)window.__jtRender();
     }catch(e){console.warn('[GND task sync]',e)}finally{busy=false}
   }
@@ -17861,11 +17882,15 @@ window.__deleteServerTask=async function(job){
  localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG||{}));
 };
 </script>
-<script type="module" src="/static/obj_bev3d.js?v=18"></script>
+<script type="module" src="/static/obj_bev3d.js?v=20261202-axis"></script>
 <script src="/static/obj_workspace_controls.js?v=1"></script>
-<script src="/static/obj_scene_editor.js?v=18"></script>
-<script src="/static/obj_scene_batch.js?v=2"></script>
+<script src="/static/obj_scene_editor.js?v=19"></script>
+<script src="/static/obj_scene_batch.js?v=3"></script>
 <script src="/static/obj_clip_info.js?v=4"></script>
 <script src="/static/studio_blendkit.js?v=1.11.0"></script>
+<script src="/static/delivbrowse.js?v=1"></script>
+<script src="/static/delivjobs.js?v=3-export2"></script>
+<script src="/static/taskbatchdelete.js?v=10"></script>
+<script src="/static/studio_asset_edit.js?v=1"></script>
 </body>
 </html>

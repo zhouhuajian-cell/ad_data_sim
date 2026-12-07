@@ -44,88 +44,27 @@ TSR_ATTR_MAP = {
 
 
 def build_tsr_xml(signs, is_virtual=True):
-    """signs: [{'shape','first_attribute','color','bbox'(x1,y1,x2,y2),
-                'f_value','limit_type','type','label_type','is_covered'}]"""
-    root = ET.Element("Image")
-    li = ET.SubElement(root, "LabelInfo")
-
-    # 空组
-    for g in ("Vehicle", "Pedestrian", "Rider"):
-        ET.SubElement(li, g, {"Amount": "0"})
-
-    ts = ET.SubElement(li, "TrafficSign",
-                       {"Amount": str(len(signs))})
-    for i, s in enumerate(signs):
-        bbox = s.get("bbox") or [0, 0, 0, 0]
-        x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
-        attrs = {
-            "shape": TSR_SHAPE_MAP.get(
-                str(s.get("shape", "circle")).lower(), "CIRCLE"),
-            "firstAttribute": TSR_ATTR_MAP.get(
-                str(s.get("first_attribute", "limit")).lower(), "LIMIT"),
-            "color": str(s.get("color", "UNKNOWN")).upper(),
-            "isCovered": str(s.get("is_covered", "Level0")),
-            "isVirtualScene": "true" if is_virtual else "false",
-            "ID": str(i + 1),
-            "deep": str(int(s.get("deep", 0))),
-            "definition": str(s.get("definition", "obvious")),
-            "precision": str(s.get("precision", "float")),
-            "labelType": str(s.get("label_type", "POS")),
-            "fValue": "%.2f" % float(s.get("f_value", 0.0)),
-            "LimitType": str(s.get("limit_type", "SPEED")),
-            "type": str(s.get("type", "RELEASE")),
-            "LimitTypeOverseas": str(
-                s.get("limit_type_overseas", "TrafficReduce")),
-            "trafficReduceSubType": str(
-                s.get("traffic_reduce_sub_type", "NonMotorizedArea")),
-            "edgePts00X": "%.2f" % x1,
-            "edgePts00Y": "%.2f" % y1,
-            "edgePts01X": "%.2f" % x2,
-            "edgePts01Y": "%.2f" % y2,
-        }
-        ET.SubElement(ts, "Object", attrs)
-
+    root=ET.Element('Image');li=ET.SubElement(root,'LabelInfo');group=ET.SubElement(li,'TrafficSign',Amount=str(len(signs)))
+    for i,sign in enumerate(signs):
+        shape=TSR_SHAPE_MAP.get(str(sign.get('shape') or '').lower())
+        first=TSR_ATTR_MAP.get(str(sign.get('first_attribute') or '').lower())
+        box=np.asarray(sign.get('bbox'),float)
+        if shape is None or first is None or box.shape!=(4,) or not np.isfinite(box).all() or not (box[0]<box[2] and box[1]<box[3]):
+            raise ValueError('TSR requires explicit valid shape, semantic class and bounding box')
+        attrs={'shape':shape,'firstAttribute':first,'ID':str(i+1),'isVirtualScene':str(bool(is_virtual)).lower(),'labelType':str(sign.get('label_type') or 'POS')}
+        for key,value in zip(('edgePts00X','edgePts00Y','edgePts01X','edgePts01Y'),box):attrs[key]='%.2f'%value
+        for source,target in [('f_value','fValue'),('color','color'),('limit_type','LimitType'),('type','type'),('limit_type_overseas','LimitTypeOverseas'),('traffic_reduce_sub_type','trafficReduceSubType')]:
+            if source in sign:attrs[target]=str(sign[source])
+        ET.SubElement(group,'Object',attrs)
     return root
 
 
 def export_tsr(ann_path, out_dir, ts):
-    """从仿真标注导出 TSR XML。
-
-    ann 里的 objects 应包含:
-      {'class': 'speed_limit', 'shape': 'circle', 'bbox': [x1,y1,x2,y2],
-       'f_value': 60, 'first_attribute': 'limit', ...}
-    """
-    os.makedirs(out_dir, exist_ok=True)
-    ann = json.load(open(ann_path, encoding="utf-8"))
-    signs = []
-    for o in (ann.get("objects") or []):
-        bbox = o.get("bbox") or o.get("bbox2d")
-        if not bbox or len(bbox) < 4:
-            continue
-        cls = str(o.get("class") or o.get("cls") or "").lower()
-        shape = o.get("shape") or ("circle" if "limit" in cls else "circle")
-        signs.append({
-            "shape": shape,
-            "first_attribute": o.get("first_attribute", "limit"),
-            "color": o.get("color", "UNKNOWN"),
-            "bbox": bbox,
-            "f_value": o.get("f_value", o.get("limit_value", 0.0)),
-            "limit_type": o.get("limit_type", "SPEED"),
-            "type": o.get("type", "RELEASE"),
-            "label_type": o.get("label_type", "POS"),
-            "is_covered": o.get("is_covered", "Level0"),
-        })
-
-    root = build_tsr_xml(signs, is_virtual=True)
-    raw = ET.tostring(root, encoding="utf-8")
-    dom = minidom.parseString(raw)
-    txt = dom.toprettyxml(indent="  ", encoding="utf-8").decode("utf-8")
-    lines = [ln for ln in txt.split("\n") if ln.strip()]
-    fp = os.path.join(out_dir, "%s.xml" % ts)
-    with open(fp, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    print("TSR XML: %s  (%d 个标志)" % (fp, len(signs)))
-    return fp
+    from delivery_export import export_tsr_frame
+    job=os.path.dirname(os.path.dirname(os.path.abspath(ann_path)))
+    result=export_tsr_frame(job,ann_path,out_dir)
+    if str(result['frame']) != str(ts):raise ValueError('TSR 请求时间戳与源帧不一致')
+    return os.path.join(out_dir,ts+'.xml')
 
 
 # ============================================================
@@ -137,12 +76,13 @@ GND_PALETTE_RGB = {
     "bg":   (0, 0, 0),
     "edge": (0, 255, 0),
     "dash": (244, 35, 232),
+    "far": (153, 153, 190),
 }
 # cv2 写图时接受 BGR，转换一次
 GND_PALETTE = {k: (v[2], v[1], v[0]) for k, v in GND_PALETTE_RGB.items()}
 
 # OUTROOT-LOCKED: 所有导出默认落盘到网盘
-OUT_ROOT = "/mnt/Data_Platform/zhj_datasim"
+OUT_ROOT = "/data/delivery"
 
 
 
@@ -178,6 +118,12 @@ def export_gnd(sim_jpg, orig_jpg, seg_png, out_dir, ts, yaml_src=None):
         <ts>/seg_lane/<ts>.png
         <ts>/parameter_yaml/...    （可选复制）
     """
+    if not all(p and os.path.isfile(p) for p in (sim_jpg,orig_jpg,seg_png)):
+        raise ValueError('GND 原图、仿真图和真实语义标签均为必需；二值渲染掩码不是 seg_lane')
+    if not yaml_src or not os.path.isdir(yaml_src):raise ValueError('GND 缺少原始标定 parameter_yaml')
+    if not validate_seg_lane(seg_png):raise ValueError('GND 标签调色板无效，不能交付二值 mask')
+    sizes=[cv2.imread(p,cv2.IMREAD_UNCHANGED).shape[:2] for p in (sim_jpg,orig_jpg,seg_png)]
+    if len(set(sizes))!=1:raise ValueError('GND 图像/标签尺寸不一致')
     root = os.path.join(out_dir, ts)
     os.makedirs(os.path.join(root, "img_ori"), exist_ok=True)
     os.makedirs(os.path.join(root, "img_rec"), exist_ok=True)
@@ -269,6 +215,7 @@ def validate_seg_lane(png_path):
 
 def run_gnd_full(args):
     """一次跑全：Mask2Former 出 freespace/obj/sky + seg_lane 合成。"""
+    raise ValueError('旧 gnd-full 会生成占位掩码，已停用；请从任务记录导出真实片段包')
     sys.path.insert(0, "/opt/ue5_synth/tools")
     from gnd_mask_4a import MapillaryMarkingExtractor
 
@@ -314,7 +261,7 @@ def main():
     p1 = sub.add_parser("tsr")
     p1.add_argument("--ann", required=True)
     p1.add_argument("--out",
-                    default="/mnt/Data_Platform/zhj_datasim/TSR")
+                    default="/data/delivery/TSR")
     p1.add_argument("--ts", required=True)
 
     p2 = sub.add_parser("gnd")
@@ -322,7 +269,7 @@ def main():
     p2.add_argument("--orig", required=True)
     p2.add_argument("--seg", default=None)
     p2.add_argument("--out",
-                    default="/mnt/Data_Platform/zhj_datasim/GND")
+                    default="/data/delivery/GND")
     p2.add_argument("--ts", required=True)
     p2.add_argument("--yaml", default=None)
 
@@ -330,7 +277,7 @@ def main():
     p3.add_argument("--orig", required=True, help="原始 jpg")
     p3.add_argument("--sim", required=True, help="仿真 jpg")
     p3.add_argument("--out",
-                    default="/mnt/Data_Platform/zhj_datasim/GND")
+                    default="/data/delivery/GND")
     p3.add_argument("--ts", required=True)
     p3.add_argument("--yaml", default=None)
     p3.add_argument("--model", default="cuda",

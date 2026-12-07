@@ -43,7 +43,7 @@ def read_alpha(path):
 
 
 def visible_body_alpha(fg_rgba, camera_depth, real_depth=None, foreground=None,
-                       opacity_strength=1., tolerance_m=.35):
+                       opacity_strength=1., tolerance_m=.35, unknown_policy='hide'):
     fg = np.asarray(fg_rgba)
     depth = np.asarray(camera_depth)
     if fg.ndim != 3 or fg.shape[2] != 4 or depth.shape != fg.shape[:2]:
@@ -55,7 +55,9 @@ def visible_body_alpha(fg_rgba, camera_depth, real_depth=None, foreground=None,
         mask = np.asarray(foreground, bool)
         if rd.shape != depth.shape or mask.shape != depth.shape:
             raise ValueError('Occlusion shape mismatch')
-        permitted &= (~mask) | (np.isfinite(rd) & (rd > .05) & (depth < rd - tolerance_m))
+        from obj_occlusion_3d import visibility_gate
+        gate, _ = visibility_gate(depth, rd, mask, tolerance_m, unknown_policy)
+        permitted &= gate
     strength = float(opacity_strength)
     if not np.isfinite(strength) or not 0 <= strength <= 2:
         raise ValueError('Invalid opacity strength')

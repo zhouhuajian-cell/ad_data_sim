@@ -116,18 +116,43 @@ def normalize_net_path(p):
         base = "/mnt/" + share
         return os.path.normpath(base + ("/" + rest if rest else ""))
 
-    # 盘符: Z:\share\rest
-    m2 = re.match(r"^([A-Za-z]):[\\/]([^\\/]+)(?:[\\/](.*))?$", raw)
+    # NET-BROWSE: 盘符映射（V: -> done_data_new，W:/Z: -> Data_Platform）
+    DRIVE_SHARE = {'v': 'done_data_new', 'w': 'Data_Platform', 'z': 'Data_Platform'}
+    m2 = re.match(r"^([A-Za-z]):[\\/](.*)$", raw)
     if m2:
-        share = m2.group(2)
-        rest = (m2.group(3) or "").replace("\\", "/")
-        base = "/mnt/" + share
-        return os.path.normpath(base + ("/" + rest if rest else ""))
+        letter = m2.group(1).lower()
+        rest = (m2.group(2) or "").replace("\\", "/")
+        share = DRIVE_SHARE.get(letter)
+        if share:
+            base = "/mnt/" + share
+            return os.path.normpath(base + ("/" + rest if rest else ""))
+        # 未登记的盘符：退回旧逻辑（第二段当共享名）
+        parts = rest.split("/", 1)
+        base = "/mnt/" + parts[0]
+        return os.path.normpath(base + ("/" + parts[1] if len(parts) > 1 else ""))
 
     # 相对路径 → 转成 / 开头
     if not raw.startswith("/"):
         raw = "/" + raw.replace("\\", "/").replace(":", "").lstrip("/")
     return os.path.normpath(raw)
+
+
+def to_win_path(p):
+    """NET-BROWSE: /mnt/done_data_new/... -> V:\\...，/mnt/Data_Platform/... -> W:\\..."""
+    if not p:
+        return p
+    p = str(p).replace("\\", "/")
+    pairs = [("/mnt/done_data_new", "V:"), ("/mnt/Data_Platform", "W:")]
+    for base, drive in pairs:
+        if p == base:
+            return drive + "\\"
+        if p.startswith(base + "/"):
+            return drive + "\\" + p[len(base) + 1:].replace("/", "\\")
+    return p
+
+
+def _delivery_root_ok(real):
+    return any(real == r or real.startswith(r + os.sep) for r in ("/data", "/mnt"))
 
 
 def load_config():
@@ -1008,7 +1033,8 @@ def _manual_versions():
 def _manual_list(kind):
     import glob
     result=[]
-    for path in sorted(glob.glob(os.path.join(_MANUAL_DIR,kind+'_*.json')),reverse=True)[:200]:
+    paths = sorted(glob.glob(os.path.join(_MANUAL_DIR,kind+'_*.json')),reverse=True)
+    for path in paths if kind == 'gnd' else paths[:200]:
         try:
             with open(path,encoding='utf8') as f:r=json.load(f)
             result.append(r)
@@ -1160,6 +1186,50 @@ def _map_spec_params(params):
     for k in ("spec_on", "pos_on", "pos_x", "pos_y"):
         p.pop(k, None)
     return p
+
+
+def _render_gnd_projection(bg, lines, channel):
+    """Persist single-image GND jobs in the same registry as clip re-renders."""
+    jid = "gnd_%d_%s" % (int(time.time()), _uuid.uuid4().hex[:6])
+    out_dir = os.path.join(HYBRID_ROOT, jid)
+    stem = os.path.splitext(os.path.basename(bg))[0]
+    image = stem + "_gnd_composed.jpg"
+    rec = {
+        "kind": "gnd", "state": "running", "manual": True,
+        "channel": channel, "source": bg, "t0": time.time(), "total": 1,
+        "n": 0, "output_job": jid, "versions": _manual_versions(),
+    }
+    _manual_save(jid, rec)
+    try:
+        os.makedirs(out_dir)
+        cmd = [ALGO_PYTHON, os.path.join(TOOLS_DIR, "gnd_project.py"),
+               "--bg", bg, "--out", out_dir]
+        if lines:
+            cmd += ["--lines", lines]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                                env=dict(os.environ, PYTHONPATH=TOOLS_DIR))
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout)[-1200:] or "GND 投影失败")
+        if not os.path.isfile(os.path.join(out_dir, image)):
+            raise RuntimeError("GND 投影未生成图像")
+        annotation_path = os.path.join(out_dir, "annotations", stem + ".json")
+        annotation = {}
+        if os.path.isfile(annotation_path):
+            with open(annotation_path, encoding="utf-8") as f:
+                annotation = json.load(f)
+        image_url = "/api/gnd/result?dir=" + quote(jid) + "&name=" + quote(image)
+        rec.update(state="done", n=1, image_url=image_url)
+        return {"ok": True, "job": jid, "out": out_dir, "out_dir": out_dir,
+                "image": image, "image_url": image_url, "lines": annotation.get("lines", []),
+                "quality": annotation.get("quality", {}),
+                "training_eligible": annotation.get("training_eligible", False),
+                "log": result.stdout[-2000:]}
+    except Exception as exc:
+        rec.update(state="failed", err=str(exc)[:1500])
+        return {"ok": False, "job": jid, "error": rec["err"]}
+    finally:
+        rec["t1"] = time.time()
+        _manual_save(jid, rec)
 
 
 def _start_render_job(kind, batch, clip, params):
@@ -1648,7 +1718,9 @@ class H(BaseHTTPRequestHandler):
         # -------- DELIVERY-EXPORT-API: 数据交付导出 --------
         if u.path == "/api/delivery/presets":
             # 常用交付路径预设
-            _pre = [{"label": "服务器 /data/delivery（默认）", "path": "/data/delivery"}]
+            _pre = [{"label": "服务器 /data/delivery（默认）", "path": "/data/delivery"},
+                    {"label": "网盘 V:\\ (done_data_new)", "path": "V:\\"},
+                    {"label": "网盘 W:\\ (Data_Platform)", "path": "W:\\"}]
             _mods = [
                 {"key": "obj", "label": "OBJ 3D 目标"},
                 {"key": "tsr", "label": "TSR 交通标牌"},
@@ -1656,6 +1728,45 @@ class H(BaseHTTPRequestHandler):
             ]
             return self._send(200, {"ok": True, "presets": _pre,
                                     "modules": _mods})
+
+        if u.path == "/api/delivery/browse":
+            # NET-BROWSE: 网盘目录浏览（只读，限 /data 与 /mnt）
+            try:
+                qs = parse_qs(u.query or "")
+                raw = (qs.get("path") or [""])[0].strip()
+                p = normalize_net_path(raw) if raw else "/mnt"
+                rp = os.path.realpath(p)
+                if not _delivery_root_ok(rp):
+                    return self._send(400, {"ok": False, "error": "只允许浏览 /data 与 /mnt"})
+                if not os.path.isdir(rp):
+                    return self._send(404, {"ok": False, "error": "目录不存在: %s" % rp})
+                dirs = []
+                try:
+                    names = sorted(os.listdir(rp))
+                except OSError as e:
+                    return self._send(200, {"ok": False, "error": "无法读取目录: %s" % str(e)[:80]})
+                for name in names:
+                    if name.startswith('.') or name.startswith('$'):
+                        continue
+                    fp = os.path.join(rp, name)
+                    try:
+                        if not os.path.isdir(fp):
+                            continue
+                    except OSError:
+                        continue
+                    dirs.append({"name": name, "path": fp, "win": to_win_path(fp)})
+                    if len(dirs) >= 400:
+                        break
+                parent = os.path.dirname(rp)
+                return self._send(200, {
+                    "ok": True, "path": rp, "win": to_win_path(rp),
+                    "parent": to_win_path(parent) if _delivery_root_ok(os.path.realpath(parent)) else "",
+                    "roots": [{"label": "V: done_data_new", "win": "V:\\", "path": "/mnt/done_data_new"},
+                              {"label": "W: Data_Platform", "win": "W:\\", "path": "/mnt/Data_Platform"},
+                              {"label": "服务器 /data", "path": "/data"}],
+                    "dirs": dirs})
+            except Exception as e:
+                return self._send(500, {"ok": False, "error": str(e)[:200]})
 
         if u.path == "/api/delivery/check":
             # 检查目标路径是否可写
@@ -1665,8 +1776,10 @@ class H(BaseHTTPRequestHandler):
                 if not path:
                     return self._send(400, {"ok": False,
                                             "error": "missing path"})
-                if os.path.commonpath(['/data', os.path.realpath(path)]) != '/data':
-                    return self._send(400, {"ok": False, "error": "当前交付只允许服务器 /data 下的目录"})
+                _lp = normalize_net_path(path)
+                if not _delivery_root_ok(os.path.realpath(_lp)):
+                    return self._send(400, {"ok": False, "error": "交付路径需在 /data 或已挂载网盘 /mnt 下"})
+                path = _lp
                 os.makedirs(path, exist_ok=True)
                 tst = os.path.join(path, ".dsh_write_test")
                 with open(tst, "w") as f:
@@ -1688,61 +1801,93 @@ class H(BaseHTTPRequestHandler):
                                         "error": str(e)[:200]})
 
         if u.path == "/api/delivery/export":
+            # JOB-EXPORT: 支持指定任务导出（jobs 列表），不再一把全导
             try:
                 body = self._body()
                 if not isinstance(body, dict):
                     body = {}
                 modules = body.get("modules") or ["obj"]
-                out_root = str(body.get("path") or "").strip()
-                job_id = str(body.get("job") or "").strip()
-                if not out_root:
-                    return self._send(400, {"ok": False,
-                                            "error": "missing path"})
-                if os.path.commonpath(['/data', os.path.realpath(out_root)]) != '/data':
-                    return self._send(400, {"ok": False, "error": "当前交付只允许服务器 /data 下的目录"})
+                out_root_raw = str(body.get("path") or "").strip()
+                jobs = body.get("jobs")
+                if not jobs:
+                    j1 = str(body.get("job") or "").strip()
+                    jobs = [j1] if j1 else []
+                jobs = [str(j).strip() for j in jobs if str(j).strip()]
+                if not out_root_raw:
+                    return self._send(400, {"ok": False, "error": "missing path"})
+                out_root = normalize_net_path(out_root_raw)
+                if not _delivery_root_ok(os.path.realpath(out_root)):
+                    return self._send(400, {"ok": False, "error": "交付路径需在 /data 或已挂载网盘 /mnt 下"})
+                if not jobs:
+                    return self._send(400, {"ok": False, "error": "请先在任务中心选择要导出的任务"})
                 os.makedirs(out_root, exist_ok=True)
 
                 import subprocess as _sp5
-                results = []
                 env = dict(os.environ)
                 env["PYTHONPATH"] = TOOLS_DIR
+                results = []
 
-                for mod in modules:
+                def _job_dir(job):
+                    for root in ("/data/render_hybrid", "/data/render/tsr_v3_10"):
+                        for name in (job, "walk_" + job):
+                            p = os.path.join(root, name)
+                            if os.path.isdir(p):
+                                return p
+                    return None
+
+                # MOD-AUTO: 按任务号自动判定模块，避免用错导出器
+                def _eff_modules_any(job):
+                    j = (job or '').lower()
+                    if j.startswith('objtask_'):
+                        return ['obj']
+                    if j.startswith('gndtask_'):
+                        return ['gnd']
+                    return ['tsr']
+
+                def _eff_modules(job):
+                    j = (job or '').lower()
+                    if j.startswith('objtask_'):
+                        want = 'obj'
+                    elif j.startswith('gndtask_'):
+                        want = 'gnd'
+                    else:
+                        want = 'tsr'
+                    return [want] if want in modules else []
+
+                # MOD-DERIVE: 有选中任务时，模块由任务号自动推导（模块勾选只在无任务时生效）
+                if jobs:
+                    _derived = []
+                    for _j in jobs:
+                        for _m in _eff_modules_any(_j):
+                            if _m not in _derived:
+                                _derived.append(_m)
+                    if _derived:
+                        modules = _derived
+
+                for job in jobs:
+                    if not re.fullmatch(r'[A-Za-z0-9_.-]+',job) or '..' in job:
+                        results.append({'ok':False,'job':job,'error':'任务 ID 无效'});continue
+                    jd=_job_dir(job)
+                    if not jd:
+                        results.append({'ok':False,'job':job,'error':'任务目录不存在'});continue
                     try:
-                        if mod == "obj":
-                            script = os.path.join(TOOLS_DIR,
-                                                  "export_to_label.py")
-                            ann = os.path.join("/data", "render_hybrid",
-                                               job_id, "annotations")
-                            if not (job_id and os.path.isdir(ann)):
-                                results.append({
-                                    "module": "obj", "ok": False,
-                                    "error": "无标注目录（先跑渲染）"})
-                                continue
-                            out = os.path.join(out_root, "OBJ")
-                            ok_n = 0
-                            for fp in sorted(os.listdir(ann))[:200]:
-                                if not fp.endswith(".json"):
-                                    continue
-                                r5 = _sp5.run(
-                                    [ALGO_PYTHON, script,
-                                     "--ann", os.path.join(ann, fp),
-                                     "--out", out],
-                                    capture_output=True, text=True,
-                                    timeout=120, env=env)
-                                if r5.returncode == 0:
-                                    ok_n += 1
-                            results.append({"module": "obj", "ok": True,
-                                            "count": ok_n, "out": out})
-                        else:
-                            results.append({
-                                "module": mod, "ok": False,
-                                "error": "需要 %s 仿真产出" % mod})
-                    except Exception as e5:
-                        results.append({"module": mod, "ok": False,
-                                        "error": str(e5)[:200]})
+                        taskfile=os.path.join(jd,'task.json')
+                        module=json.load(open(taskfile,encoding='utf-8')).get('module') if os.path.isfile(taskfile) else None
+                        module=module or ('obj' if job.startswith(('objtask_','obj_')) else 'gnd' if job.startswith('gndtask_') else 'tsr')
+                        command=[ALGO_PYTHON,os.path.join(TOOLS_DIR,'delivery_export.py'),
+                                 '--module',module,'--job-dir',jd,'--out',out_root]
+                        proc=_sp5.run(command,capture_output=True,text=True,timeout=1800,env=env)
+                        lines=(proc.stdout or '').splitlines()
+                        result=json.loads(lines[-1]) if lines else {'ok':False,'error':(proc.stderr or '导出器没有返回结果')[-1200:]}
+                        result.setdefault('job',job);result.setdefault('module',module)
+                        results.append(result)
+                    except Exception as exc:
+                        results.append({'ok':False,'job':job,'error':str(exc)[:1000]})
 
-                return self._send(200, {"ok": True, "path": out_root,
+                total_ok = sum(1 for r in results if r.get("ok"))
+                return self._send(200, {"ok": total_ok == len(results), "path": out_root, "win": to_win_path(out_root),
+                                        "error": None if total_ok == len(results) else "部分任务导出校验失败，请查看逐任务原因",
+                                        "jobs": jobs, "total": len(results), "succeeded": total_ok,
                                         "results": results})
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)[:300]})
@@ -3807,6 +3952,11 @@ class H(BaseHTTPRequestHandler):
                     fp = os.path.join(
                         "/data/assets_global/OBJ_3D", "canonical",
                         u + ".png")
+                    with open(OBJ3D_INDEX,encoding='utf8') as _f:
+                        _asset=next((a for a in json.load(_f).get('assets',[]) if a.get('uid')==u),None)
+                    if _asset and _asset.get('path'):
+                        fp=os.path.splitext(_asset['path'])[0]+'.png'
+
                     if not os.path.isfile(fp):
                         # 回退到 SELECTED 里的 view_000.png
                         cls = key.split("/")[-1]
@@ -4031,11 +4181,11 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(400,{'ok':False,'error':str(e)[:800]})
 
-        if u.path in ('/api/studio/v2/upload','/api/studio/v2/preview','/api/studio/v2/publish'):
+        if u.path in ('/api/studio/v2/upload','/api/studio/v2/preview','/api/studio/v2/publish','/api/studio/v2/edit-asset'):
             try:
                 import sys as _studio_sys
                 if TOOLS_DIR not in _studio_sys.path: _studio_sys.path.insert(0, TOOLS_DIR)
-                from studio_safe import upload, preview, publish
+                from studio_safe import upload, preview, publish, edit_asset
                 n=int(self.headers.get('Content-Length') or 0)
                 if n <= 0 or n > 300*1024*1024:
                     return self._send(400,{'ok':False,'error':'文件为空或超过 300 MB'})
@@ -4044,93 +4194,27 @@ class H(BaseHTTPRequestHandler):
                     result=upload(raw)
                 else:
                     body=json.loads(raw.decode('utf-8'))
-                    result=preview(body) if u.path.endswith('/preview') else publish(body)
+                    result=edit_asset(body) if u.path.endswith('/edit-asset') else preview(body) if u.path.endswith('/preview') else publish(body)
                 return self._send(200,result)
             except Exception as e:
                 return self._send(400,{'ok':False,'error':str(e)[:800]})
 
-        # -------- TO-LABEL-EXPORT-API --------
+        # -------- TO-LABEL-EXPORT-API: same validated per-clip pipeline --------
         if u.path == "/api/to_label/export":
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n).decode("utf-8")) \
-                    if n else {}
-            except Exception as e:
-                return self._send(400, {"ok": False,
-                                        "error": "bad json: %s" % e})
-
-            mod = str(body.get("module") or "").lower()
-            items = body.get("items") or []
-            clip = str(body.get("clip") or "").strip()
-            ts = str(body.get("timestamp") or "").strip() or "sim"
-            extra = body.get("extra") or {}
-            root = "/data/delivery"
-            os.makedirs(root, exist_ok=True)
-
-            try:
-                sys.path.insert(0, "/opt/ue5_synth/tools")
-                if mod == "obj":
-                    from export_to_label import (build_xml, write_pretty,
-                                                 build_objects_from_items)
-                    out = os.path.join(root, "OBJ", clip or "sim_clip")
-                    os.makedirs(out, exist_ok=True)
-                    objs = build_objects_from_items({"objects": items})
-                    ego = extra.get("ego") or {
-                        "wx": 0.0, "wy": 0.0, "wz": 0.0, "roll": 0.0,
-                        "pitch": 0.0, "yaw": 0.0, "qx": 0.0,
-                        "qy": 0.0, "qz": 0.0, "qw": 1.0}
-                    K = extra.get("K") or [1319.71, 0.0, 953.25,
-                                           0.0, 1319.36, 540.01,
-                                           0.0, 0.0, 1.0]
-                    el = build_xml(ego, K, [0.0] * 8,
-                                   [1.5707963, 0.0, 0.0],
-                                   [0.0, 1.5, 1.2], objs)
-                    fp = os.path.join(out, "%s.xml" % ts)
-                    write_pretty(el, fp)
-                    open(os.path.join(out, "%s_ctrl.txt" % ts),
-                         "w").close()
-                    return self._send(200, {"ok": True, "path": fp,
-                                            "n": len(objs),
-                                            "module": "obj"})
-
-                if mod == "tsr":
-                    from export_tsr_gnd import export_tsr
-                    out = os.path.join(root, "TSR", clip or "sim_clip")
-                    os.makedirs(out, exist_ok=True)
-                    tmp = "/tmp/_tl_tsr_%s.json" % ts
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        json.dump({"objects": items}, f,
-                                  ensure_ascii=False)
-                    fp = export_tsr(tmp, out, ts)
-                    return self._send(200, {"ok": True, "path": fp,
-                                            "n": len(items),
-                                            "module": "tsr"})
-
-                if mod == "gnd":
-                    from export_tsr_gnd import (export_gnd,
-                                                validate_seg_lane)
-                    out = os.path.join(root, "GND")
-                    os.makedirs(out, exist_ok=True)
-                    rd = export_gnd(extra.get("sim_jpg"),
-                                    extra.get("orig_jpg"),
-                                    extra.get("seg_png"),
-                                    out, ts, extra.get("yaml_src"))
-                    pok = None
-                    if extra.get("seg_png"):
-                        ok, _ = validate_seg_lane(
-                            os.path.join(rd, "seg_lane", "%s.png" % ts))
-                        pok = ok
-                    return self._send(200, {"ok": True, "path": rd,
-                                            "palette_ok": pok,
-                                            "module": "gnd"})
-
-                return self._send(400, {"ok": False,
-                                        "error": "unknown module: %s" % mod})
-            except Exception as e:
-                import traceback
-                return self._send(500, {
-                    "ok": False, "error": str(e),
-                    "trace": traceback.format_exc()[:800]})
+                body=self._body();extra=body.get('extra') or {}
+                job=str(body.get('job') or extra.get('job') or body.get('clip') or '')
+                if not re.fullmatch(r'[A-Za-z0-9_.-]+',job) or '..' in job:
+                    return self._send(400,{'ok':False,'error':'请指定已渲染任务 job，从任务记录导出整包'})
+                candidates=[os.path.join('/data/render_hybrid',job),os.path.join('/data/render/tsr_v3_10',job),os.path.join('/data/render/tsr_v3_10','walk_'+job)]
+                jd=next((p for p in candidates if os.path.isfile(os.path.join(p,'task.json'))),None)
+                if not jd:return self._send(400,{'ok':False,'error':'任务不存在；禁止使用默认位姿或默认标定导出'})
+                mod=json.load(open(os.path.join(jd,'task.json'),encoding='utf-8')).get('module') or body.get('module')
+                command=[ALGO_PYTHON,os.path.join(TOOLS_DIR,'delivery_export.py'),'--module',mod,'--job-dir',jd,'--out','/data/delivery']
+                result=subprocess.run(command,capture_output=True,text=True,timeout=1800,env=dict(os.environ,PYTHONPATH=TOOLS_DIR))
+                lines=(result.stdout or '').splitlines();data=json.loads(lines[-1]) if lines else {'ok':False,'error':result.stderr[-1200:]}
+                return self._send(200 if data.get('ok') else 400,data)
+            except Exception as exc:return self._send(400,{'ok':False,'error':str(exc)[:1000]})
 
         # -------- TSR-RENDER-API --------
         if u.path == "/api/tsr/render":
@@ -4478,7 +4562,27 @@ class H(BaseHTTPRequestHandler):
 
         u = urlparse(self.path)
 
-        smoke = re.fullmatch(r"/api/(obj|gnd)/run", u.path)
+        if u.path == "/api/gnd/run":
+            payload = self._body()
+            if not isinstance(payload, dict):
+                return self._send(400, {"ok": False, "error": "GND 参数须为 JSON 对象"})
+            if payload.get("path"):
+                import clip_task_api
+                data = dict(payload, module="gnd")
+                data.setdefault("mat", "lane_solid_white")
+                try:
+                    return self._send(202, clip_task_api.start(data))
+                except (ValueError, OSError, KeyError) as exc:
+                    return self._send(400, {"ok": False, "error": str(exc)})
+            bg = str(payload.get("bg") or "").strip()
+            if not bg:
+                return self._send(400, {"ok": False, "error": "请提供片段 path 或已标定底图 bg"})
+            result = _render_gnd_projection(bg, str(payload.get("lines") or ""), "run")
+            if result["ok"]:
+                result["id"] = result["job"]
+            return self._send(200 if result["ok"] else 500, result)
+
+        smoke = re.fullmatch(r"/api/(obj)/run", u.path)
         if smoke:
             payload = self._body()
             if not isinstance(payload, dict):
@@ -4909,45 +5013,8 @@ class H(BaseHTTPRequestHandler):
                             "error": "所有点都无法反投影（可能点在天空或太近）"})
                     lines = ";".join(parts)
 
-                job = "gnd_" + time.strftime("%Y%m%d_%H%M%S")
-                out_dir = "/data/render_hybrid/" + job
-                os.makedirs(out_dir, exist_ok=True)
-
-                with open(os.path.join(out_dir, "summary.json"), "w",
-                          encoding="utf-8") as sf:
-                    json.dump({
-                        "module": "GND",
-                        "type": "project",
-                        "bg": bg,
-                        "lines": lines,
-                        "source_root": "/data/render_hybrid/bgs/" + bg,
-                        "created": time.strftime("%Y%m%d_%H%M%S"),
-                    }, sf, ensure_ascii=False, indent=1)
-
-                cmd = [ALGO_PYTHON,
-                       os.path.join(TOOLS_DIR, "gnd_project.py"),
-                       "--bg", bg, "--out", out_dir]
-                if lines:
-                    cmd += ["--lines", lines]
-
-                env = dict(os.environ)
-                env["PYTHONPATH"] = TOOLS_DIR
-                r = subprocess.run(cmd, capture_output=True, text=True,
-                                   timeout=180, env=env)
-                if r.returncode != 0:
-                    return self._send(500, {
-                        "ok": False,
-                        "error": (r.stderr or r.stdout or "")[-1200:],
-                    })
-
-                stem = os.path.splitext(os.path.basename(bg))[0]
-                img = os.path.join(out_dir, stem + "_gnd_composed.jpg")
-                return self._send(200, {
-                    "ok": True,
-                    "job": job,
-                    "out": out_dir,
-                    "image": os.path.basename(img) if os.path.isfile(img) else "",
-                })
+                result = _render_gnd_projection(bg, lines, "dispatch")
+                return self._send(200 if result["ok"] else 500, result)
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
 
@@ -4959,48 +5026,8 @@ class H(BaseHTTPRequestHandler):
                     body = {}
                 bg = str(body.get("bg") or "cand_04.jpg")
                 lines = str(body.get("lines") or "")
-                tag = time.strftime("%Y%m%d_%H%M%S")
-                out_dir = "/data/render_hybrid/gnd_out_" + tag
-                os.makedirs(out_dir, exist_ok=True)
-
-                cmd = [ALGO_PYTHON,
-                       os.path.join(TOOLS_DIR, "gnd_project.py"),
-                       "--bg", bg,
-                       "--out", out_dir]
-                if lines:
-                    cmd += ["--lines", lines]
-
-                env = dict(os.environ)
-                env["PYTHONPATH"] = TOOLS_DIR
-                r = subprocess.run(cmd, capture_output=True, text=True,
-                                   timeout=180, env=env)
-                if r.returncode != 0:
-                    return self._send(500, {
-                        "ok": False,
-                        "error": (r.stderr or r.stdout or "")[-1500:],
-                    })
-
-                # 找产出
-                ann_dir = os.path.join(out_dir, "annotations")
-                stem = os.path.splitext(os.path.basename(bg))[0]
-                img_p = os.path.join(out_dir, stem + "_gnd_composed.jpg")
-                ann_p = os.path.join(ann_dir, stem + ".json")
-                ann = {}
-                if os.path.isfile(ann_p):
-                    with open(ann_p, encoding="utf-8") as f:
-                        ann = json.load(f)
-
-                return self._send(200, {
-                    "ok": True,
-                    "out_dir": out_dir,
-                    "image": os.path.basename(img_p) if os.path.isfile(img_p) else "",
-                    "image_url": "/api/gnd/result?dir=" + os.path.basename(out_dir) +
-                                 "&name=" + os.path.basename(img_p),
-                    "lines": ann.get("lines", []),
-                    "quality": ann.get("quality", {}),
-                    "training_eligible": ann.get("training_eligible", False),
-                    "log": r.stdout[-2000:],
-                })
+                result = _render_gnd_projection(bg, lines, "project")
+                return self._send(200 if result["ok"] else 500, result)
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
 
@@ -5021,6 +5048,40 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
 
+
+        if u.path == "/api/task/delete_batch":
+            # BATCH-DELETE: 批量删除任务（逐个校验，运行中/链接自动跳过）
+            try:
+                body = self._body()
+                if not isinstance(body, dict):
+                    raise ValueError('参数无效')
+                jobs = body.get('jobs') or []
+                if not isinstance(jobs, list) or not jobs:
+                    raise ValueError('请先勾选要删除的任务')
+                if len(jobs) > 200:
+                    raise ValueError('单次最多删除 200 个任务')
+                if TOOLS_DIR not in sys.path:
+                    sys.path.insert(0, TOOLS_DIR)
+                from task_delete import delete_task
+                ok_list, fail_list = [], []
+                for j in jobs:
+                    jid = str(j).strip()
+                    if not jid:
+                        continue
+                    try:
+                        r = delete_task(jid)
+                        ok_list.append({'job': jid, 'deleted': r.get('deleted') or []})
+                    except ValueError as ve:
+                        fail_list.append({'job': jid, 'error': str(ve)[:160]})
+                    except Exception as ee:
+                        fail_list.append({'job': jid, 'error': str(ee)[:160]})
+                return self._send(200, {'ok': True, 'deleted': len(ok_list),
+                                        'failed': len(fail_list),
+                                        'okJobs': ok_list, 'failJobs': fail_list})
+            except ValueError as e:
+                return self._send(409, {'ok': False, 'error': str(e)})
+            except Exception as e:
+                return self._send(500, {'ok': False, 'error': str(e)[:300]})
 
         if u.path in ('/api/task/delete', '/api/tsr/job_delete'):
             try:

@@ -42,6 +42,23 @@ def upload(raw):
     return {'ok':True,'task':task,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)}
 
 
+def edit_asset(body):
+    uid=str(body.get('uid',''))
+    entry=next((a for a in _read(INDEX)['assets'] if a.get('uid')==uid),None)
+    if not entry:raise ValueError('素材不存在')
+    source=entry.get('src')
+    if source and os.path.isfile(os.path.join(os.path.dirname(source),'source.blend')):
+        source=os.path.join(os.path.dirname(source),'source.blend')
+    if not source or not os.path.isfile(source):raise ValueError('原始模型缺失，不能可靠重做轴向校正')
+    task=uuid.uuid4().hex;folder=os.path.join(STAGE,task);os.makedirs(folder)
+    target=os.path.join(folder,'source.blend' if source.endswith('.blend') else 'source.glb');shutil.copy2(source,target)
+    with open(os.path.join(folder,'edit.json'),'w',encoding='utf8') as f:
+        json.dump({'uid':uid,'base_sha256':_sha(entry['path'])},f)
+    return {'ok':True,'task':task,'uid':uid,'cls':entry['true_class'],
+            'yaw':entry.get('yaw_fix_deg',0),'lwh':entry.get('lwh'),
+            'source':entry.get('source',''),'license':entry.get('license','')}
+
+
 def preview(body):
     task=_id(body.get('task'));folder=os.path.join(STAGE,task)
     source=os.path.join(folder,'source.blend') if os.path.isfile(os.path.join(folder,'source.blend')) else os.path.join(folder,'source.glb')
@@ -83,6 +100,9 @@ def preview(body):
         'source_description':str(body.get('source',''))[:500],
         'license':str(body.get('license',''))[:500],
         'model_sha256':_sha(model),'task':task,'version':version})
+    edit=os.path.join(folder,'edit.json')
+    if os.path.isfile(edit):
+        revision=_read(edit);data.update(uid=revision['uid'],replaces_sha256=revision['base_sha256'])
     provenance=os.path.join(folder,'blendkit.json')
     if os.path.isfile(provenance): data['blendkit']=_read(provenance)
     if data.get('native_path'): data['native_sha256']=_sha(data['native_path'])
@@ -110,17 +130,28 @@ def publish(body):
     task=_id(body.get('task'));version=_id(body.get('version'))
     dest=os.path.join(STAGE,task,version);model=os.path.join(dest,'model.glb');meta=_read(os.path.join(dest,'meta.json'))
     if meta.get('model_sha256')!=_sha(model):raise ValueError('preview model changed')
-    uid=meta['uid'];path=os.path.join(CANON,uid+'.glb');png=os.path.join(CANON,uid+'.png')
+    uid=meta['uid'];revision=bool(meta.get('replaces_sha256'))
+    # Immutable revisions preserve the model used by already-rendered jobs.
+    name=uid+'__'+version[:12] if revision else uid
+    path=os.path.join(CANON,name+'.glb');png=os.path.join(CANON,name+'.png')
+    if meta['true_class'] in {'car','suv','pickup','van','truck','bus','motorcycle','bicycle'}:
+        if meta['lwh'][1]>meta['lwh'][0]*1.2:
+            raise ValueError('长轴仍在 Y 方向，请先修正约 90 度并重新预览；不能将横向车体入库')
     os.makedirs(CANON,exist_ok=True)
     with open(LOCK,'a+') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         idx=_read(INDEX)
         if not isinstance(idx,dict) or not isinstance(idx.get('assets'),list):raise ValueError('invalid index format')
-        if os.path.exists(path) or os.path.exists(png) or any(x.get('uid')==uid for x in idx['assets']):raise ValueError('asset UID already exists')
+        existing=next((x for x in idx['assets'] if x.get('uid')==uid),None)
+        if revision:
+            if not existing or _sha(existing['path'])!=meta['replaces_sha256']:raise ValueError('素材已被更新，请重新载入后校正')
+        elif existing:raise ValueError('asset UID already exists')
+        if os.path.exists(path) or os.path.exists(png):raise ValueError('该预览已发布，请勿重复入库')
         entry={'uid':uid,'true_class':meta['true_class'],'yaw_fix_deg':meta['yaw_fix_deg'],
-               'lwh':meta['lwh'],'path':path,'src':os.path.join(STAGE,task,'source.glb'),
+               'lwh':meta['lwh'],'path':path,'src':os.path.join(STAGE,task,'source.blend' if os.path.isfile(os.path.join(STAGE,task,'source.blend')) else 'source.glb'),
                'source':meta.get('source_description',''),'license':meta.get('license',''),
                'model_sha256':meta['model_sha256'],'training_eligible':False}
+        entry.update(asset_revision=version,forward_axis='+X',up_axis='+Z')
         if meta.get('blendkit'): entry['blendkit']=meta['blendkit']
         tmp=INDEX+'.studio.'+uuid.uuid4().hex+'.tmp'
         created=[]
@@ -132,11 +163,15 @@ def publish(body):
             native=os.path.join(dest,'model.blend')
             if meta.get('native_sha256'):
                 if _sha(native)!=meta['native_sha256']: raise ValueError('原生模型在预览后发生变化')
-                native_target=os.path.join(CANON,uid+'.blend')
+                native_target=os.path.join(CANON,name+'.blend')
                 with open(native_target,'xb') as f,open(native,'rb') as src: shutil.copyfileobj(src,f)
                 created.append(native_target);entry['native_path']=native_target
                 entry['native_sha256']=meta['native_sha256']
-            idx['assets'].append(entry)
+            if revision:
+                history=os.path.join(ROOT,'studio_revisions',uid);os.makedirs(history,exist_ok=True)
+                with open(os.path.join(history,version+'_previous.json'),'x',encoding='utf8') as f:json.dump(existing,f,ensure_ascii=False,indent=2)
+                idx['assets']=[entry if x.get('uid')==uid else x for x in idx['assets']]
+            else:idx['assets'].append(entry)
             with open(tmp,'x',encoding='utf-8') as f:json.dump(idx,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
             os.replace(tmp,INDEX)
         except Exception:

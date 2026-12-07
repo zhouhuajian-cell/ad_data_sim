@@ -25,4 +25,18 @@ class StyleTest(unittest.TestCase):
         opened,_=composite(bg,rgb,alpha,road,opacity=.9,reflectivity=3,optical_blur=1.2,occlusion=False)
         self.assertGreater(int(opened[20,25,0]),int(bg[20,25,0]))
 
+    def test_curved_hood_blocks_blurred_paint_without_cutting_side_road(self):
+        bg = np.full((40, 40, 3), 80, np.uint8)
+        paint = np.full_like(bg, 220)
+        alpha = np.full((40, 40), 255, np.uint8)
+        hood = np.zeros_like(alpha)
+        cv2.ellipse(hood, (20, 39), (13, 10), 0, 0, 360, 255, -1)
+        for occlusion in (True, False):
+            out, visible = composite(bg, paint, alpha, alpha, optical_blur=1.2,
+                                     occlusion=occlusion, hood=hood)
+            self.assertTrue(np.array_equal(out[hood > 0], bg[hood > 0]))
+            self.assertFalse(np.any(visible[hood > 0]))
+            self.assertGreater(visible[35, 2], 0)
+            self.assertGreater(visible[35, 37], 0)
+
 if __name__ == '__main__': unittest.main()

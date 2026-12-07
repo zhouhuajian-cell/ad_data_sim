@@ -13,7 +13,9 @@ def resolve_lighting(estimated, overrides=None, hdri_enabled=False):
         version = 'v1'
     if version not in ('v1', 'v2'):
         raise ValueError('lighting.version must be v1 or v2')
-    night = requested.get('mode', result.get('mode', 'day')) == 'night'
+    mode = requested.get('mode', result.get('mode', 'day'))
+    night = mode == 'night'
+    overcast = mode == 'overcast'
     defaults = dict(world_strength=.4 if night else .8,
                     sun_energy=0. if night else (2.8 if version == 'v2' else 1.2),
                     contact_energy=160. if night else (40. if version == 'v2' else 300.),
@@ -22,9 +24,11 @@ def resolve_lighting(estimated, overrides=None, hdri_enabled=False):
                     sun_az=325. if version == 'v2' else 145.,
                     sun_el=58. if version == 'v2' else 38.,
                     sky_diffuse=.20, sky_glossy=.55, exposure=0., gamma=1.)
+    if overcast:
+        defaults.update(sun_energy=.28, sun_angle=30., contact_energy=0.)
     result.update(defaults)
     result.update(requested)
-    result.update(version=version, mode='night' if night else 'day', resolved=True)
+    result.update(version=version, mode=mode if night or overcast else 'day', resolved=True)
     limits = {'sun_energy': (0., 100.), 'contact_energy': (0., 100000.),
               'contact_size': (.01, 100.), 'sun_angle': (.01, 180.),
               'sun_az': (-3600., 3600.), 'sun_el': (-90., 90.),
@@ -39,7 +43,7 @@ def resolve_lighting(estimated, overrides=None, hdri_enabled=False):
     if night:
         result['sun_energy'] = 0.
     hdri_path = str(requested.get('hdri_path') or '/data/assets_global/HDRI/urban_street_01_1k.hdr')
-    result['environment'] = ('constant' if night else 'hdri' if hdri_enabled and os.path.isfile(hdri_path)
+    result['environment'] = ('constant' if night or overcast else 'hdri' if hdri_enabled and os.path.isfile(hdri_path)
                              else 'nishita' if version == 'v2' else 'constant')
     result['hdri_requested'] = bool(hdri_enabled)
     result['hdri_path'] = hdri_path if result['environment'] == 'hdri' else None

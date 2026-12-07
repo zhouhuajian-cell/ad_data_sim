@@ -7,6 +7,24 @@ from pathlib import Path
 
 
 def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
+    if re.fullmatch(r'gnd_\d+_[0-9a-f]{6}', job or ''):
+        record = Path('/data/render/manual_task_records') / (job + '.json')
+        try:
+            meta = json.loads(record.read_text(encoding='utf8'))
+        except FileNotFoundError:
+            meta = {}
+        if meta.get('kind') == 'gnd' and meta.get('channel') in ('dispatch', 'project', 'run'):
+            if meta.get('state') not in ('done', 'failed'):
+                raise ValueError('任务仍在运行，请结束后再删除')
+            out = Path('/data/render_hybrid') / job
+            if meta.get('output_job') != job or out.is_symlink():
+                raise ValueError('任务产出路径无效')
+            deleted = []
+            if out.is_dir():
+                shutil.rmtree(out)
+                deleted.append(str(out))
+            record.unlink()
+            return {'ok': True, 'deleted': deleted + [str(record)]}
     if not re.fullmatch(r'(?:[A-Za-z][A-Za-z0-9]*_\d{8}_\d{6}(?:_[A-Za-z0-9]+)?|[0-9a-f]{10}|obj3d_[0-9a-f]{10})', job or ''):
         raise ValueError('任务编号无效')
     roots = [Path('/data/render_hybrid'), Path(tsr_root)]

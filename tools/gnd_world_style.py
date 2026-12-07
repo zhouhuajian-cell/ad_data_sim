@@ -26,7 +26,7 @@ def prepare_texture(tex, wear=0., dirt=0., seed=''):
     return t
 
 
-def composite(bg,rgb,alpha,road,opacity=.82,reflectivity=1.95,optical_blur=1.2,occlusion=True):
+def composite(bg,rgb,alpha,road,opacity=.82,reflectivity=1.95,optical_blur=1.2,occlusion=True,hood=None):
     opacity=float(opacity);reflectivity=float(reflectivity);optical_blur=float(optical_blur)
     if not (0<=opacity<=1 and 0.1<=reflectivity<=4 and 0<=optical_blur<=3):raise ValueError('appearance parameter out of range')
     if bg.shape!=rgb.shape or alpha.shape!=bg.shape[:2] or road.shape!=alpha.shape:raise ValueError('image/mask dimensions mismatch')
@@ -38,6 +38,10 @@ def composite(bg,rgb,alpha,road,opacity=.82,reflectivity=1.95,optical_blur=1.2,o
         a=cv2.GaussianBlur(a,(0,0),optical_blur)
         prem=cv2.GaussianBlur(prem,(0,0),optical_blur)
     gate=(road>0).astype(np.float32) if occlusion else np.ones_like(a)
+    if hood is not None:
+        if hood.shape != alpha.shape:
+            raise ValueError('ego hood mask dimensions mismatch')
+        gate[hood > 0] = 0
     a=np.clip(a*gate*opacity,0,1);prem=prem*gate[:,:,None]*opacity
     out=np.clip(prem+bg.astype(np.float32)*(1-a[:,:,None]),0,255).astype(np.uint8)
     return out,a
