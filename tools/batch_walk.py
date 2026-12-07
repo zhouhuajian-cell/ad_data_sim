@@ -293,9 +293,14 @@ def main():
 
     table = list_signs(a.signs_dir, a.country)
     # Country must be explicit; never silently use _common or a flat library.
-    table = {key: path for key, path in table.items()
-             if os.path.basename(os.path.dirname(path)).upper() == a.country.upper()
-             or os.path.basename(os.path.dirname(path)).upper().startswith(a.country.upper() + '_')}
+    # COMMON-FALLBACK: 国家级素材优先，_common 作为全球通用包兜底
+    _country_only = {key: path for key, path in table.items()
+                     if os.path.basename(os.path.dirname(path)).upper() == a.country.upper()
+                     or os.path.basename(os.path.dirname(path)).upper().startswith(a.country.upper() + '_')}
+    _common = {key: path for key, path in table.items()
+               if os.path.basename(os.path.dirname(path)).upper() == "_COMMON"}
+    table = dict(_common)
+    table.update(_country_only)
     if not table:
         print("ERROR: 国家 %s 在素材库里没有资产" % a.country)
         return 2
@@ -309,6 +314,7 @@ def main():
 
     # VLM-SHAPE-PASS: 任务开始先批量判形状（模型只加载一次），然后写到缓存
     shape_map = {}
+    shape_index = None
     if getattr(a, "vlm_shape", False):
         try:
             import vlm_shape_pass as _vsp
@@ -317,6 +323,7 @@ def main():
                 files, min_sign=a.min_sign, conf=a.conf,
                 cache_path=a.shape_cache, detector_key=detector_key)
             print("  [VLM] 可用形状记录 %d 条" % len(shape_map), flush=True)
+            shape_index = _vsp.ShapeIndex(shape_map)   # SHAPE-INDEX-USE
         except Exception as _ve:
             print("  [VLM] 预扫描失败，回退类别先验：%s" % str(_ve)[:160], flush=True)
             shape_map = {}
@@ -551,19 +558,23 @@ def main():
                     continue
                 inferred_class = a.pin_class or d.get('class') or ''
                 _vlm = None
-                if shape_map:
+                if shape_index is not None:
                     try:
-                        import vlm_shape_pass as _vsp2
-                        _vlm = shape_map.get(_vsp2.key_of(p, d["bbox"]))
+                        _vlm = shape_index.lookup(p, d["bbox"])
+                        match_reasons['vlm_' + str(_vlm)] = match_reasons.get('vlm_' + str(_vlm), 0) + 1   # VLM-LABEL-STAT
+                        if _vlm is None and a.vlm_shape and float(d.get('w') or 0) > 50 and len(match_reasons) < 999:
+                            _dbgk = str(d.get('class')) + '|' + str(int(d['bbox'][0])) + ',' + str(int(d['bbox'][1]))
+                            if _dbgk not in match_reasons:
+                                match_reasons['DBG-VLM-miss-' + _dbgk] = 1   # DBG-VLM
                     except Exception:
                         _vlm = None
                 if _vlm in ('circle', 'triangle', 'square', 'rect'):
                     sh = _vlm
                     shape_basis = 'vlm'
                 elif _vlm in ('diamond', 'hexagon', 'octagon'):
-                    # 素材库没有这几类形状，贴上去必然露角
-                    reject('vlm_shape_unsupported')
-                    continue
+                    # SHAPE-EXPAND: 库里已有这几类形状（_common 通用包 / 分类重建），不再一律拒绝
+                    sh = _vlm
+                    shape_basis = 'vlm'
                 elif _vlm == 'unknown':
                     # VLM-UNKNOWN-FALLBACK: 2B 模型在 30~50px 上约六成判不出，
                     # 判不出就退回「类别→形状」设计规范，而不是直接丢帧
@@ -578,7 +589,10 @@ def main():
                     continue
                 d['_shape_basis'] = shape_basis
                 d['_resolved_shape'] = sh
-                want = "circle" if sh == "circle" else ("triangle" if sh == "triangle" else "rect")
+                _SUPPORTED = ('circle', 'triangle', 'square', 'rect', 'hexagon', 'diamond', 'octagon')
+                # SHAPE-EXPAND: 形状直接透传，由素材库决定能否贴
+                want = sh if sh in _SUPPORTED else 'rect'
+                match_reasons['want_' + str(want)] = match_reasons.get('want_' + str(want), 0) + 1   # WANT-STAT
                 keep_dets.append((d, want))
             if not keep_dets:
                 skip_small += 1     # 统计上并入「不适用形状」

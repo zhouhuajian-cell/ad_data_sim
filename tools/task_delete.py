@@ -6,6 +6,17 @@ import shutil
 from pathlib import Path
 
 
+def _audit(job, ok, msg):
+    """DEL-AUDIT: 记录每次删除尝试，便于排查用户报错。"""
+    try:
+        import time
+        with open('/data/avsynth/state/task_delete.log', 'a', encoding='utf-8') as f:
+            f.write('%s\t%s\t%s\t%s\n' % (
+                time.strftime('%Y-%m-%d %H:%M:%S'), job, 'OK' if ok else 'FAIL', msg[:200]))
+    except Exception:
+        pass
+
+
 def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
     if re.fullmatch(r'gnd_\d+_[0-9a-f]{6}', job or ''):
         record = Path('/data/render/manual_task_records') / (job + '.json')
@@ -25,8 +36,18 @@ def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
                 deleted.append(str(out))
             record.unlink()
             return {'ok': True, 'deleted': deleted + [str(record)]}
-    if not re.fullmatch(r'(?:[A-Za-z][A-Za-z0-9]*_\d{8}_\d{6}(?:_[A-Za-z0-9]+)?|[0-9a-f]{10}|obj3d_[0-9a-f]{10})', job or ''):
-        raise ValueError('任务编号无效')
+    raw = (job or '').strip()
+    # DEL-FIX: 容忍前端传入 walk_ 前缀（TSR 目录名带前缀）
+    job = re.sub(r'^walk_', '', raw)
+    if not re.fullmatch(r'(?:[A-Za-z][A-Za-z0-9]*_\d{8}_\d{6}(?:_[A-Za-z0-9]+)?|[0-9a-f]{10}|obj3d_[0-9a-f]{10})', job):
+        if re.fullmatch(r'task_[0-9a-f]{16}', job):
+            msg = '这是数据批次链接不是任务；请删除对应的 objtask_/gndtask_ 任务'
+        elif raw and raw == job:
+            msg = '任务编号无效（示例：objtask_20261201_132402_9e7251 / TH_20261126_192324_fa904e）'
+        else:
+            msg = '任务编号无效：%s' % raw[:60]
+        _audit(raw, False, msg)
+        raise ValueError(msg)
     roots = [Path('/data/render_hybrid'), Path(tsr_root)]
     candidates = []
     for root in roots:
@@ -34,6 +55,7 @@ def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
             p = root / name
             if p.exists():
                 if p.is_symlink() or p.resolve().parent != root.resolve():
+                    _audit(raw, False, '不允许删除链接或源数据目录')
                     raise ValueError('不允许删除链接或源数据目录')
                 candidates.append(p)
     for p in candidates:
@@ -47,7 +69,8 @@ def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
                     stat = Path('/proc/%d/stat' % pid).read_text()
                     cmd = Path('/proc/%d/cmdline' % pid).read_bytes()
                     if stat.split(') ', 1)[1][0] != 'Z' and (str(p).encode() in cmd or job.encode() in cmd):
-                        raise ValueError('任务仍在运行，请结束后再删除')
+                        _audit(raw, False, '任务仍在运行 pid=%d' % pid)
+                        raise ValueError('任务仍在运行（pid %d），请结束后再删除' % pid)
                 except OSError: pass
     files = [Path('/tmp') / ('prescreen_' + job + '.json'),
              Path('/tmp') / ('prescreen_prog_' + job + '.json'),
@@ -61,5 +84,8 @@ def delete_task(job, tsr_root='/data/render/tsr_v3_10'):
         if p.is_dir(): shutil.rmtree(p)
         else: p.unlink()
         deleted.append(str(p))
-    if not deleted: raise ValueError('服务器未找到该任务产出；记录未删除')
+    if not deleted:
+        _audit(raw, False, '未找到产出')
+        raise ValueError('服务器未找到该任务产出；记录未删除')
+    _audit(raw, True, '删除 %d 项' % len(deleted))
     return {'ok':True, 'deleted':deleted}

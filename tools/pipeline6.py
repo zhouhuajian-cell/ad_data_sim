@@ -54,6 +54,9 @@ SHAPE_ALIAS = {
     "square": "square",
     "rect": "square",
     "triangle": "triangle",
+    'hexagon': 'hexagon', 'hex': 'hexagon',
+    'octagon': 'octagon', 'oct': 'octagon',
+    'diamond': 'diamond', 'diam': 'diamond',
 }
 
 
@@ -537,7 +540,12 @@ def run_pipeline6(orig_bgr, yolo_bbox, asset_rgba, dst_shape,
 
 
 def _guess_asset_shape(asset_rgba):
-    """从素材 alpha 猜形状：四角透明 + 接近方形填满 → 圆；顶窄底宽 → 三角。"""
+    """从素材 alpha 判形状（SHAPE-MULTI）。
+
+    素材是 512px 单牌，轮廓在掩码上很干净，用顶点数 + 圆度判断很可靠：
+      3 顶点 → triangle；4 顶点 → square/diamond；6 → hexagon；8 → octagon
+      圆度 >= 0.93 → circle
+    """
     import cv2
     import numpy as np
 
@@ -545,13 +553,38 @@ def _guess_asset_shape(asset_rgba):
     h, w = a.shape
     if h < 8 or w < 8:
         return ""
-    corners = [a[2, 2], a[2, w - 3], a[h - 3, 2], a[h - 3, w - 3]]
-    corner_transparent = sum(1 for c in corners if c < 40)
-    if corner_transparent < 3:
+    m = (a > 32).astype(np.uint8)
+    if m.sum() < 50:
+        return ""
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return ""
+    c = max(cnts, key=cv2.contourArea)
+    area = float(cv2.contourArea(c))
+    (_, _), r = cv2.minEnclosingCircle(c)
+    circ = area / (3.1415926 * r * r + 1e-6) if r > 0 else 0.0
+    peri = cv2.arcLength(c, True)
+    n = len(cv2.approxPolyDP(c, 0.02 * peri, True))
+
+    # SHAPE-MULTI: 圆度优先 —— 圆形用顶点数会误判成六/八边形
+    if circ >= 0.93:
+        return "circle"
+    # 菱形：4 顶点且轮廓面积只占外接框一半（斜放正方形）
+    if n == 4:
+        x, y, bw, bh = cv2.boundingRect(c)
+        fill = area / float(max(bw * bh, 1))
+        if fill <= 0.62 and abs(bw - bh) <= 0.25 * max(bw, bh):
+            return "diamond"
         return "square"
-    # 顶部 15% 行 vs 底部 15% 行的前景宽度
-    top = float((a[int(h * 0.15), :] > 127).sum())
-    bot = float((a[int(h * 0.85), :] > 127).sum())
-    if bot > 0 and top / bot < 0.45:
+    if n == 3:
         return "triangle"
+    if n == 6:
+        return "hexagon"
+    if n == 8:
+        return "octagon"
+    if circ >= 0.80:
+        return "octagon"
+    if circ >= 0.62:
+        return "hexagon"
     return "circle"
+

@@ -140,66 +140,64 @@
   }
 
   // 接管导出：带上 jobs
-  function hookExport() {
-    if (window.__dlgJobExportHooked) return;
-    var go = document.getElementById('delivGo');
-    if (!go) return;
-    window.__dlgJobExportHooked = true;
-    go.onclick = function () {
-      var mods = [].slice.call(document.querySelectorAll('.delivMod'))
-        .filter(function (x) { return x.checked; }).map(function (x) { return x.value; });
-      var stat = document.getElementById('delivStat');
-      var res = document.getElementById('delivRes');
-      var path = (document.getElementById('delivPath').value || '').trim();
-      var jobs = Object.keys(state.picked);
-      if (!mods.length) { if (stat) stat.textContent = '至少选一个模块'; return; }
-      if (!path) { if (stat) stat.textContent = '请填交付路径'; return; }
-      if (!jobs.length) { if (stat) stat.textContent = '请先在「选择任务」里勾选任务'; return; }
-      go.disabled = true;
-      if (stat) { stat.style.color = '#8B95A5'; stat.textContent = '导出中…（' + jobs.length + ' 个任务）'; }
-      if (res) res.innerHTML = '';
-      fetch('/api/delivery/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modules: mods, path: path, jobs: jobs })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          go.disabled = false;
-          if (!d.ok && !(d.results || []).length) {
-            if (stat) { stat.style.color = '#F85149'; stat.textContent = '失败：' + (d.error || ''); }
-            return;
-          }
-          if (stat) {
-            stat.style.color = d.ok ? '#D29922' : '#F85149';
-            stat.textContent = '导出校验：' + d.succeeded + '/' + d.total + ' 个任务成功（训练资格见包内清单） → ' + (d.win || d.path);
-          }
-          if (res) {
-            res.replaceChildren();
-            (d.results || []).forEach(function (r) {
-              var row = document.createElement('div');
-              row.style.cssText = 'font-size:13px;line-height:1.7;color:' + (r.ok ? '#D29922' : '#F85149');
-              row.textContent = (r.ok ? '已导出' : '失败') + ' [' + (r.module || '') + '] ' + (r.job || '') +
-                (r.count !== undefined ? ' ' + r.count + '/' + r.total + ' 帧' : '') +
-                (r.error ? ' · ' + r.error : '') + (r.warning ? ' · ' + r.warning : '') +
-                (r.out ? ' · ' + r.out : '') + (r.failure_report ? ' · 原因清单：' + r.failure_report : '');
-              row.title = r.out || r.failure_report || '';
-              res.appendChild(row);
-            });
+  // DELEGATE-HOOK: 文档级捕获委托，按钮被主程序重建也不会失效
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    if (!t.closest('#delivGo')) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    __doExport(t.closest('#delivGo'));
+  }, true);
 
-          }
-        })
-        .catch(function (e) {
-          go.disabled = false;
-          if (stat) { stat.style.color = '#F85149'; stat.textContent = '请求失败：' + e; }
-        });
-    };
+  function __doExport(go) {
+    var mods = [].slice.call(document.querySelectorAll('.delivMod'))
+      .filter(function (x) { return x.checked; }).map(function (x) { return x.value; });
+    var stat = document.getElementById('delivStatus');
+    var res = document.getElementById('delivResult');
+    var path = (document.getElementById('delivPath').value || '').trim();
+    var jobs = Object.keys(state.picked);
+    if (!mods.length) { if (stat) stat.textContent = '至少选一个模块'; return; }
+    if (!path) { if (stat) stat.textContent = '请填交付路径'; return; }
+    if (!jobs.length) { if (stat) { stat.style.color = '#F85149'; stat.textContent = '请先在下方「选择任务」里勾选任务'; } return; }
+    go.disabled = true;
+    if (stat) { stat.style.color = '#8B95A5'; stat.textContent = '导出中…（' + jobs.length + ' 个任务）'; }
+    if (res) res.innerHTML = '';
+    fetch('/api/delivery/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modules: mods, path: path, jobs: jobs })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        go.disabled = false;
+        if (!d.ok) {
+          if (stat) { stat.style.color = '#F85149'; stat.textContent = '失败：' + (d.error || ''); }
+          return;
+        }
+        if (stat) {
+          stat.style.color = '#3FB950';
+          stat.textContent = '完成：' + d.succeeded + '/' + d.total + ' 个任务成功 → ' + (d.win || d.path);
+        }
+        if (res) {
+          res.innerHTML = (d.results || []).map(function (r) {
+            var extra = r.count !== undefined ? (' ' + r.count + '/' + (r.total || '?') + ' 帧')
+              : (' ' + (r.error || ''));
+            return '<div style="font-size:11px;color:' + (r.ok ? '#3FB950' : '#F85149') +
+              ';font-family:monospace">' + (r.ok ? '✅' : '❌') + ' [' + r.module + '] ' +
+              r.job + extra + '</div>';
+          }).join('');
+        }
+      })
+      .catch(function (e) {
+        go.disabled = false;
+        if (stat) { stat.style.color = '#F85149'; stat.textContent = '请求失败：' + e; }
+      });
   }
 
   function boot() {
     if (!document.getElementById('delivPath')) return;
     if (!ensureBox()) return;
-    hookExport();
     if (!state.tasks.length) loadTasks();
   }
 

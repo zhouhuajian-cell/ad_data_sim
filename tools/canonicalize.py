@@ -22,16 +22,66 @@ import os
 import sys
 from mathutils import Vector, Matrix
 
-MANIFEST = "/data/assets_global/OBJ_3D/canonical_manifest.csv"
+MANIFEST = os.environ.get("CANON_MANIFEST", "/data/assets_global/OBJ_3D/canonical_manifest.csv")  # OBJ-EXT
 # SRC-SELECTED: 模型已重组到 SELECTED/<class>/<name>/
 SRC_ROOT = "/data/assets_global/OBJ_3D/SELECTED"
-OUT_DIR = "/data/assets_global/OBJ_3D/canonical"
-INDEX = "/data/assets_global/OBJ_3D/asset_index_obj3d.json"
+OUT_DIR = os.environ.get("CANON_OUT", "/data/assets_global/OBJ_3D/canonical")
+INDEX = os.environ.get("CANON_INDEX", "/data/assets_global/OBJ_3D/asset_index_obj3d.json")
 
 # 标准车长（米）
 TARGET_LEN = {
     "car": 4.6, "suv": 4.8, "pickup": 5.4, "van": 5.1,
+    # OBJ-EXT: 新增类别（按长度缩放）
+    "truck": 8.0, "bus": 11.0, "bicycle": 1.75,
+    "motorcycle": 2.1, "tricycle": 2.6,
 }
+
+# OBJ-EXT: 这些类别按「高度」缩放，不能按车长
+TARGET_H = {
+    "pedestrian": 1.75, "cone": 0.75,
+}
+
+# OBJ-EXT-ORIENT: 类别尺寸先验（米），用于自动挑朝向
+CLASS_PRIORS = {
+    "truck":      {"L": (4.5, 12.0), "W": (1.85, 2.95), "H": (2.0, 4.2)},
+    "bus":        {"L": (7.0, 14.0), "W": (2.2, 2.95), "H": (2.5, 3.8)},
+    "van":        {"L": (4.0, 6.5), "W": (1.7, 2.2), "H": (1.7, 2.6)},
+    "bicycle":    {"L": (1.4, 2.2), "W": (0.35, 0.95), "H": (0.85, 1.5)},
+    "motorcycle": {"L": (1.6, 2.6), "W": (0.5, 1.1), "H": (0.9, 1.6)},
+    "tricycle":   {"L": (1.8, 3.4), "W": (0.8, 1.8), "H": (1.0, 2.0)},
+    "car":        {"L": (3.6, 5.6), "W": (1.5, 2.1), "H": (1.2, 1.9)},
+    "suv":        {"L": (3.8, 5.6), "W": (1.6, 2.2), "H": (1.4, 2.1)},
+}
+
+
+# OBJ-EXT-FITBOX: 目标包围盒尺寸（非等比适配，保证尺寸合理）
+TARGET_LWH = {
+    "truck":      (8.0, 2.45, 3.20),
+    "bus":        (11.0, 2.55, 3.20),
+    "van":        (5.1, 1.95, 2.20),
+    "bicycle":    (1.75, 0.60, 1.10),
+    "motorcycle": (2.10, 0.80, 1.25),
+    "tricycle":   (2.60, 1.20, 1.60),
+    "car":        (4.6, 1.90, 1.45),
+    "suv":        (4.8, 1.95, 1.70),
+    # 动态工程设备/家具类
+    "forklift":   (3.0, 1.50, 2.20),
+    "wheelbarrow": (1.40, 0.70, 0.80),
+    "pedestrian": (0.55, 0.50, 1.75),
+}
+
+
+def _prior_score(ext, pri):
+    sc = 0.0
+    for key, val in (("L", ext.x), ("W", ext.y), ("H", ext.z)):
+        lo, hi = pri[key]
+        if lo <= val <= hi:
+            sc += 1.0
+        else:
+            # 接近区间边缘也给部分分，避免全部并列
+            d = min(abs(val - lo), abs(val - hi))
+            sc += max(0.0, 0.4 - d / 10.0)
+    return sc
 
 
 def log(s):
@@ -91,7 +141,15 @@ def merge_meshes(objs):
 def find_source(uid):
     """SRC-SELECTED: 在 SELECTED/<class>/<idx>_<cat>_<hash>/mesh.glb 里找。"""
     idx = uid.split("_")[0]
+    # OBJ-EXT: 兼容两种布局 SELECTED/<class>/<idx>_* 与 SELECTED/<class>/<idx>
     hits = glob.glob(os.path.join(SRC_ROOT, "*", "%s_*" % idx))
+    hits += glob.glob(os.path.join(SRC_ROOT, "*", idx))
+    # OBJ-EXT-OBS: _obs_dec/<class>/<名称>/mesh.glb 位于 SELECTED 的同级目录
+    _root2 = os.path.dirname(SRC_ROOT)
+    for _r in (SRC_ROOT, _root2):
+        hits += glob.glob(os.path.join(_r, "*", "*", uid))
+        hits += glob.glob(os.path.join(_r, "*", "*", "%s_*" % uid))
+        hits += glob.glob(os.path.join(_r, "*", "*", idx))
     for c in hits:
         g = os.path.join(c, "mesh.glb")
         if os.path.isfile(g):
@@ -116,6 +174,25 @@ def canon_one(uid, true_class, yaw_fix):
     if ob is None:
         return None, "merge_fail"
 
+    # OBJ-EXT-ORIENT: 按类别先验搜索朝向（绕 Z 四档 × 绕 X 三档）
+    _pri = CLASS_PRIORS.get(true_class)
+    if _pri:
+        _best = None
+        for _az in (0, 90, 180, 270):
+            for _ax in (0, 90, 270):
+                ob.rotation_euler = (math.radians(_ax), 0.0, math.radians(_az))
+                bpy.context.view_layer.update()
+                _mn, _mx = world_bbox([ob])
+                _e = _mx - _mn
+                _sc = _prior_score(_e, _pri)
+                if _best is None or _sc > _best[0]:
+                    _best = (_sc, _az, _ax, _e)
+        if _best:
+            ob.rotation_euler = (math.radians(_best[2]), 0.0, math.radians(_best[1]))
+            bpy.context.view_layer.update()
+            log("  ORIENT z=%d x=%d -> L=%.2f W=%.2f H=%.2f" % (
+                _best[1], _best[2], _best[3].x, _best[3].y, _best[3].z))
+
     # LYING-FIX: 若 z 远小于水平轴，说明模型是躺平的，先绕 X 轴立起来
     ob.rotation_mode = "XYZ"
     bpy.context.view_layer.update()
@@ -127,7 +204,7 @@ def canon_one(uid, true_class, yaw_fix):
     #   判据: z < 0.30 * 第二长轴 —— 只有极端扁平才立起来
     _sorted = sorted([_e.x, _e.y, _e.z], reverse=True)
     _second = _sorted[1] if len(_sorted) > 1 else _sorted[0]
-    if _e.z < _second * 0.30:
+    if _e.z < _second * 0.30 and not _pri:   # OBJ-EXT-ORIENT: 有先验时不做躺平修正
         ob.rotation_euler.x += math.radians(90)
         bpy.context.view_layer.update()
         bpy.ops.object.transform_apply(location=True, rotation=True,
@@ -168,11 +245,35 @@ def canon_one(uid, true_class, yaw_fix):
             if 1.4 <= ext.y <= 2.7 and ext.x > ext.y:
                 break
 
-    # 3) 缩放到标准车长
-    target = TARGET_LEN.get(true_class, 4.6)
-    L = max(ext.x, 0.01)
-    s = target / L
-    ob.scale = (s, s, s)
+    # OBJ-EXT-AXIS: 长轴自动对齐 X（yaw 未指定时）
+    if abs(yaw_fix) < 1e-6 and true_class not in TARGET_H:
+        if ext.y > ext.x * 1.15:
+            ob.rotation_euler.z += math.radians(90)
+            bpy.context.view_layer.update()
+            mn, mx = world_bbox([ob])
+            ext = mx - mn
+
+    # 3) 缩放到标准尺寸
+    if true_class in TARGET_H:
+        # OBJ-EXT-H: 行人/锥桶按高度等比缩放
+        target = TARGET_H[true_class]
+        L = max(ext.z, 0.01)
+        s = target / L
+        ob.scale = (s, s, s)
+    elif true_class in TARGET_LWH:
+        # OBJ-EXT-FITBOX: 非等比适配到类别目标包围盒，尺寸必然合理
+        tL, tW, tH = TARGET_LWH[true_class]
+        ex, ey, ez = max(ext.x, 0.01), max(ext.y, 0.01), max(ext.z, 0.01)
+        sx, sy, sz = tL / ex, tW / ey, tH / ez
+        _r = max(sx, sy, sz) / max(min(sx, sy, sz), 1e-6)
+        if _r > 3.0:
+            return None, "fit_ratio=%.1f" % _r
+        ob.scale = (sx, sy, sz)
+    else:
+        target = TARGET_LEN.get(true_class, 4.6)
+        L = max(ext.x, 0.01)
+        s = target / L
+        ob.scale = (s, s, s)
     bpy.context.view_layer.update()
     bpy.ops.object.transform_apply(scale=True)
     mn, mx = world_bbox([ob])
@@ -229,7 +330,8 @@ def main():
     for i, r in enumerate(rows):
         uid = r["uid"].strip()
         cls = r["true_class"].strip()
-        yaw = float(r["yaw_fix_deg"])
+        _y = str(r.get("yaw_fix_deg") or "").strip()
+        yaw = float(_y) if _y else 0.0   # OBJ-EXT-YAWDEF
         rec, status = canon_one(uid, cls, yaw)
         if rec:
             index.append(rec)

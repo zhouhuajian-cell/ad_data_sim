@@ -336,3 +336,4 @@ def text_from_unet_and_contour(img_bgr, drivable_mask, vehicle_mask,
     final = cv2.bitwise_and(final, cv2.bitwise_not(vehicle_mask))
     final = cv2.bitwise_and(final, pure_road)
     return final
+

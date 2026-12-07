@@ -446,3 +446,4 @@ def _render_items_or_lanes(calib, cfg, canvas_for_shape):
     from gnd_fusion import render_lane_alpha
     alpha, paint = render_lane_alpha(calib, cfg, shape)
     return np.full(shape, 236, np.uint8), alpha
+

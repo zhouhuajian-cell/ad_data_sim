@@ -5,8 +5,8 @@
   "versions": {
     "platform": "1.12.3",
     "tsr": "1.7.1",
-    "obj": "1.8.7",
-    "gnd": "1.0.8"
+    "obj": "1.8.11",
+    "gnd": "1.0.10"
   },
   "changes": [
     {
@@ -746,6 +746,42 @@
       "component": "obj",
       "version": "1.8.7",
       "summary": "修复工坊校正未更新已有素材和 BEV 缓存；同 UID 使用不可变模型修订，校验并发修改；车辆长轴在 Y 时禁止入库，防止异常长宽高。"
+    },
+    {
+      "date": "2026-12-07T13:19:15+08:00",
+      "component": "obj",
+      "version": "1.8.8",
+      "summary": "Opt-in soft-day fusion, overcast lighting, and asset-scoped wheel motion and soft glass controls."
+    },
+    {
+      "date": "2026-12-07T13:29:13+08:00",
+      "component": "obj",
+      "version": "1.8.9",
+      "summary": "Default daytime OBJ clips to soft-day fusion and asset-scoped appearance controls."
+    },
+    {
+      "date": "2026-12-07T14:02:34+08:00",
+      "component": "gnd",
+      "version": "1.0.9",
+      "summary": "Protect the ego hood at erase and final compositing; use clip-scoped static masks when registered."
+    },
+    {
+      "date": "2026-12-07T14:21:46+08:00",
+      "component": "gnd",
+      "version": "1.0.10",
+      "summary": "Persist GND projection jobs, route GND preview submissions through current engines, and reconcile all GND task feeds in the task center."
+    },
+    {
+      "date": "2026-12-07T15:11:18+08:00",
+      "component": "obj",
+      "version": "1.8.10",
+      "summary": "Confidence-gated daylight appearance calibrated once per clip from neutral scene regions, visible-body-only depth haze, and validated Bronco wheel finishes."
+    },
+    {
+      "date": "2026-12-07T15:26:54+08:00",
+      "component": "obj",
+      "version": "1.8.11",
+      "summary": "Formal first-frame preview uses full clip planning and the production OBJ render pipeline."
     }
   ]
 }

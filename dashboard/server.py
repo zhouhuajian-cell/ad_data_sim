@@ -626,6 +626,13 @@ def _run_algo(args, timeout=300):
 
 def start_job(action, params, auto=False):
     """启动作业。auto=True 表示由后台自动化触发（不参与"同类作业去重"之外的界面提示）。"""
+    if action == "gnd_smoke":
+        params = params or {}
+        bg = str(params.get("bg") or "").strip()
+        if not bg:
+            return None, "GND 小样需提供已标定底图 bg，片段请使用 GND 任务入口"
+        result = _render_gnd_projection(bg, str(params.get("lines") or ""), "run")
+        return (dict(result, id=result["job"]), None) if result["ok"] else (None, result["error"])
     cfg = load_config()
     try:
         cmd = build_cmd(action, params or {}, cfg)
@@ -4131,6 +4138,14 @@ class H(BaseHTTPRequestHandler):
                 if result.returncode:raise ValueError(result.stderr[-400:] or '预检进程失败')
                 return self._send(200, json.loads(result.stdout.splitlines()[-1]))
             except Exception as e:
+                # SCENE-ERRLOG: 记录场景接口失败原因，便于排查
+                try:
+                    import time as _t
+                    with open('/data/avsynth/state/scene_errors.log', 'a', encoding='utf-8') as _f:
+                        _f.write('%s\t%s\t%s\n' % (
+                            _t.strftime('%Y-%m-%d %H:%M:%S'), u.path, str(e)[:300]))
+                except Exception:
+                    pass
                 return self._send(400, {'ok':False, 'error':str(e)[:400]})
 
         if u.path in ('/api/taskclip/inspect','/api/taskclip/start'):

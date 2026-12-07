@@ -201,3 +201,61 @@ if __name__ == '__main__':
     m = build_shape_map(fs, a.min_sign, a.conf, a.cache, max_new=a.limit)
     from collections import Counter
     print('缓存总量:', len(m), dict(Counter(m.values())))
+
+
+# ---------------------------------------------------------------- SHAPE-INDEX
+def _iou(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    ua = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / ua if ua > 0 else 0.0
+
+
+class ShapeIndex:
+    """把形状缓存整理成「图片 → [(bbox, label)]」，支持按 IoU 模糊命中。
+
+    为什么需要：预扫描写缓存时的检测框，与渲染时用的检测框可能来自不同的缓存表，
+    精确 key 会大量落空；按同图 + IoU 最大匹配可以稳健命中。
+    """
+
+    def __init__(self, cache):
+        # SHAPE-INDEX-TOLERANT: 缓存 key 可能是「path|x1,y1,x2,y2」，也可能带
+        # 检测器指纹前缀「hash|mtime|path|x1,y1,x2,y2」，这里统一按段解析
+        self.by_path = {}
+        for k, v in cache.items():
+            try:
+                parts = str(k).split('|')
+                path = None
+                bbox = None
+                for seg in parts:
+                    if seg.lower().endswith(('.jpg', '.jpeg', '.png')):
+                        path = seg
+                    nums = seg.split(',')
+                    if len(nums) == 4:
+                        try:
+                            bbox = tuple(int(float(t)) for t in nums)
+                        except Exception:
+                            pass
+                if path is None or bbox is None:
+                    continue
+            except Exception:
+                continue
+            self.by_path.setdefault(path, []).append((bbox, v))
+
+    def lookup(self, path, bbox, min_iou=0.45):
+        ent = self.by_path.get(path)
+        if not ent:
+            return None
+        bb = tuple(int(round(float(v))) for v in bbox)
+        best, best_iou = None, -1.0
+        for b, lab in ent:
+            i = _iou(bb, b)
+            if i > best_iou:
+                best, best_iou = lab, i
+        return best if best_iou >= min_iou else None

@@ -149,8 +149,24 @@ CLASS_SHAPE = {
 }
 
 # 素材名 → 形状（用于按形状筛选素材）
+SHAPE_SUFFIX = {
+    "circ": "circle", "circle": "circle",
+    "tri": "triangle", "triangle": "triangle",
+    "sq": "square", "square": "square",
+    "rect": "rect",
+    "hex": "hexagon", "hexagon": "hexagon",
+    "diam": "diamond", "diamond": "diamond",
+    "oct": "octagon", "octagon": "octagon",
+}
+
+
 def asset_shape(name):
+    # SHAPE-SUFFIX: 文件名末段显式声明形状时优先采用（几何分类的产物）
     base = name.split("_x")[0]      # 去掉 _x2 之类的补充分类后缀
+    parts = base.lower().split("_")
+    for tok in (parts[-1:] + parts[-2:-1]):      # 末段优先，其次倒数第二段
+        if tok in SHAPE_SUFFIX:
+            return SHAPE_SUFFIX[tok]
     for k, v in CLASS_SHAPE.items():
         if base.startswith(k):
             return v

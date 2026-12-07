@@ -11,8 +11,8 @@ import laspy
 from kiss_icp.config import KISSConfig
 from kiss_icp.kiss_icp import KissICP
 sys.path.insert(0, '/opt/ue5_synth/tools')
-from gnd_asset_render import load_asset_tex, load_asset_meta
 from gnd_world_style import prepare_texture, composite
+from gnd_asset_render import load_asset_tex, load_asset_meta
 from gnd_erase_refine import refine_local, ground_homography, refine_temporal, validate_ground_alignment, stabilize_repaired_road
 
 CAMS=('cam_st_x2f_front','cam_st_x8d_front','cam_ld_x8d_front','cam_hk_x8b_front')
@@ -76,9 +76,8 @@ class Segmenter:
         self.model=Mask2FormerForUniversalSegmentation.from_pretrained(p,local_files_only=True).to(self.dev).eval()
         names=self.model.config.id2label
         self.road=[int(i) for i,n in names.items() if n.lower() in ('road','service lane','bike lane','lane marking - general','lane marking - crosswalk')]
+        self.ego_vehicle = [int(i) for i, name in names.items() if name.lower().replace('_', ' ').replace('-', ' ') == 'ego vehicle']
         self.marking=[int(i) for i,n in names.items() if 'lane marking' in n.lower()]
-        self.ego_vehicle = [int(i) for i, name in names.items()
-                            if name.lower().replace('_', ' ').replace('-', ' ') == 'ego vehicle']
         if not self.road or not self.marking: raise ValueError('semantic road or marking classes missing')
     def masks(self,img):
         t=self.torch
@@ -253,7 +252,7 @@ def main():
     if hood_path.is_file():
         static_hood = cv2.imread(str(hood_path), cv2.IMREAD_GRAYSCALE)
         if static_hood is None:
-            raise ValueError('unreadable ego_hood_mask.png')
+            raise ValueError('unreadable ego hood mask')
     for i,(im,Twb) in enumerate(zip(imgs,poses)):
         t=time.monotonic();raw=cv2.imread(im)
         if raw is None:raise ValueError('image unreadable: '+im)
@@ -264,8 +263,8 @@ def main():
                 raise ValueError('ego hood mask must match the undistorted frame dimensions')
             hood = static_hood > 127
         hood = cv2.dilate(hood.astype(np.uint8), np.ones((3,3), np.uint8)).astype(bool)
-        road[hood] = 0
-        erase[hood] = 0
+        road[hood]=0
+        erase[hood]=0
         refine_info={'added_pixels':0,'temporal_added_pixels':0,'temporal_aligned':False}
         if inpainter and pp.get('erase_refine',False):
             raw_erase=erase.copy()
@@ -275,16 +274,16 @@ def main():
             erase,added=refine_temporal(erase,prev_erase,H if alignment['valid'] else None,road)
             refine_info.update(temporal_added_pixels=added,temporal_aligned=alignment['valid'],alignment_check=alignment)
             prev_erase=raw_erase;prev_pose=Twb.copy();prev_image=und;prev_road=road.copy()
-        erase[hood] = 0
+        erase[hood]=0
         clean=inpainter.apply(und,erase) if inpainter else und
         if inpainter and pp.get('erase_temporal_stabilize',True) and pose_info['source']=='rtk_imu_to_body_verified_against_icp':
             repair_H=ground_homography(K,Tcb,prev_clean_pose,Twb,ground) if prev_clean_pose is not None else None
             clean,blend_pixels=stabilize_repaired_road(clean,erase,prev_clean,prev_clean_mask,repair_H)
             refine_info.update(temporal_repair_pixels=blend_pixels,temporal_repair_projection_checked=False)
             prev_clean=clean.copy();prev_clean_mask=erase.copy();prev_clean_pose=Twb.copy()
-        if inpainter:
-            clean[hood] = und[hood]
         rgb,a,semantic=paint(clean,K,Tcb,Twb,tex,meta,pp,path,smax,return_semantics=True)
+        if inpainter:
+            clean[hood]=und[hood]
         sim,a=composite(clean,rgb,a,road,opacity=pp.get('opacity',.82),reflectivity=pp.get('reflectivity',1.95),optical_blur=pp.get('optical_blur',1.2),occlusion=bool(pp.get('occlusion',True)),hood=hood)
         stem=Path(im).stem; mask=(a>0.05).astype(np.uint8)*255
         if not cv2.imwrite(os.path.join(out,stem+'_gnd.jpg'),sim):raise RuntimeError('failed writing output')
@@ -305,7 +304,7 @@ def main():
             os.makedirs(os.path.join(out,'clean_frames'),exist_ok=True)
             cv2.imwrite(os.path.join(out,'clean_frames',stem+'.jpg'),clean)
         px=int(np.count_nonzero(mask));painted+=bool(px)
-        with open(os.path.join(ad,stem+'.json'),'w') as f:json.dump({'frame':stem,'index':i,'rendered':True,'synthetic_pixels':px,'erased_pixels':int(np.count_nonzero(erase)) if inpainter else 0,'erase_refinement':refine_info,'marking_mode':mode,'mask':'synthetic_masks/'+stem+'.png','semantic_mask':'semantic_masks/'+stem+'.png','params':pp,'labels_complete':False,'training_eligible':False,'image_space':'undistorted'},f)
+        with open(os.path.join(ad,stem+'.json'),'w') as f:json.dump({'frame':stem,'index':i,'rendered':True,'synthetic_pixels':px,'erased_pixels':int(np.count_nonzero(erase)) if inpainter else 0,'erase_refinement':refine_info,'ego_hood_source':'static' if static_hood is not None else 'semantic','ego_hood_pixels':int(np.count_nonzero(hood)),'marking_mode':mode,'mask':'synthetic_masks/'+stem+'.png','semantic_mask':'semantic_masks/'+stem+'.png','params':pp,'labels_complete':False,'training_eligible':False,'image_space':'undistorted'},f)
         n+=1;print('RENDER %d/%d paint=%d %.2fs'%(n,len(imgs),px,time.monotonic()-t),flush=True)
     with open(os.path.join(out,'trajectory_manifest.json'),'w') as f:json.dump({'schema_version':1,'module':'gnd','frames_total':len(imgs),'frames_rendered':n,'frames_with_paint':painted,'camera_lidar_max_offset_ms':float(dt.max()*1000),'ground_z':ground,'pose_info':pose_info,'marking_mode':mode,'params':pp,'training_eligible':False,'labels_complete':False,'note':'validation preview; road layout approximated from ego trajectory; original labels not merged'},f)
     return 0 if painted else 2

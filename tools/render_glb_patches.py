@@ -68,6 +68,30 @@ PLAN = {
         ("GLOBAL/candidate_scooter/tier-scooter-9479a6d3/mesh.glb", (1.2, 0.5, 1.2)),
     ],
 }
+# OBJ-EXT-PATCH: 从规范化索引自动追加新类别素材（行人/三轮车/自行车等）
+_EXT_LWH = {
+    "pedestrian": (0.50, 0.50, 1.75),
+    "tricycle":   (2.60, 1.30, 1.80),
+    "bicycle":    (1.75, 0.60, 1.15),
+    "motorcycle": (2.10, 0.85, 1.30),
+    "bus":        (11.0, 2.55, 3.20),
+    "truck":      (8.00, 2.50, 3.20),
+    "cone":       (0.40, 0.40, 0.75),
+}
+try:
+    _idx = json.load(open(os.path.join(SRC_ROOT, "asset_index_obj3d.json")))
+    for _a in _idx.get("assets", []):
+        _c = _a.get("true_class")
+        if _c not in _EXT_LWH:
+            continue
+        _p = _a.get("path") or ""
+        _rel = os.path.relpath(_p, SRC_ROOT) if _p else ""
+        if not _rel or not os.path.isfile(os.path.join(SRC_ROOT, _rel)):
+            continue
+        PLAN.setdefault(_c, []).append((_rel, _EXT_LWH[_c]))
+except Exception as _e:
+    print("[PATCH] 追加扩展素材失败: %s" % _e)
+
 
 ORIENT_DIR = "/tmp/glb_orient"
 _CAND_ROT = {

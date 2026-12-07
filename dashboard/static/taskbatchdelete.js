@@ -202,6 +202,72 @@
     host.appendChild(b);
   }
 
+
+  // TEXT-ONLY-ELAPSED: 只改「耗时」单元格文字，不动结构、不动列宽（避免表格跳动）
+  var elapsedMap = {};
+  function loadElapsed() {
+    var map = {};
+    var left = 3;
+    ['obj', 'tsr', 'gnd'].forEach(function (m) {
+      fetch('/api/taskclip/list?module=' + m, { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          (d.tasks || []).forEach(function (t) {
+            if (t.job && t.elapsed != null) map[t.job] = t.elapsed;
+          });
+        })
+        .catch(function () {})
+        .then(function () { if (--left <= 0) { elapsedMap = map; fill(); } });
+    });
+  }
+  function fill() {
+    var tbl = null;
+    var ts = document.querySelectorAll('table');
+    for (var i = 0; i < ts.length; i++) {
+      var h = (ts[i].tHead && ts[i].tHead.textContent) || '';
+      if (h.indexOf('任务ID') >= 0 && ts[i].getClientRects().length) { tbl = ts[i]; break; }
+    }
+    if (!tbl || !tbl.tHead) return;
+    var heads = Array.prototype.map.call(tbl.tHead.rows[0].cells, function (c) {
+      return (c.textContent || '').trim();
+    });
+    var idx = heads.indexOf('耗时');
+    if (idx < 0) return;
+    Array.prototype.forEach.call(tbl.tBodies[0].rows, function (tr) {
+      var m = (tr.cells[2] ? tr.cells[2].textContent : '').match(
+        /(?:objtask|gndtask)_\d{8}_\d{6}_[0-9a-f]{4,8}|[A-Z]{2}_\d{8}_\d{6}_[0-9a-f]{4,8}/);
+      if (!m) return;
+      var cell = tr.cells[idx];
+      if (!cell) return;
+      var cur = (cell.textContent || '').trim();
+      if (cur && cur !== '-') return;
+      var v = elapsedMap[m[0]];
+      if (v != null) cell.textContent = fmtDur(v);
+    });
+  }
+  loadElapsed();
+  setInterval(loadElapsed, 30000);
+  new MutationObserver(function () { setTimeout(fill, 300); })
+    .observe(document.body, { childList: true, subtree: true });
+
+
+  // CSS-TH-WIDTH: 固定布局下由 th 宽度决定列宽，纯样式生效、不产生 DOM 抖动
+  (function injectWidthCSS() {
+    if (document.getElementById('__bdWidthCSS')) return;
+    var st = document.createElement('style');
+    st.id = '__bdWidthCSS';
+    st.textContent = [
+      'table th:nth-child(1),div table th:nth-child(1){width:54px!important;min-width:54px!important}',
+      'table th:nth-child(2),div table th:nth-child(2){width:48px!important;min-width:48px!important}',
+      'table th:nth-child(6),div table th:nth-child(6){width:92px!important;min-width:92px!important}',
+      'table th:nth-child(7),div table th:nth-child(7){width:76px!important;min-width:76px!important}',
+      'table th:nth-child(8),div table th:nth-child(8){width:112px!important;min-width:112px!important}',
+      'table th:nth-child(9),div table th:nth-child(9){width:72px!important;min-width:72px!important}',
+      'table td:nth-child(7){white-space:nowrap!important;font-family:monospace}'
+    ].join('\n');
+    document.head.appendChild(st);
+  })();
+
   setInterval(ensureEntry, 2000);
   new MutationObserver(function () { setTimeout(ensureEntry, 200); })
     .observe(document.body, { childList: true, subtree: true });
