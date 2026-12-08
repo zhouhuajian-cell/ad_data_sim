@@ -5,7 +5,7 @@
   "versions": {
     "platform": "1.12.4",
     "tsr": "1.7.1",
-    "obj": "1.8.12",
+    "obj": "1.8.13",
     "gnd": "1.0.10"
   },
   "changes": [
@@ -794,6 +794,12 @@
       "component": "obj",
       "version": "1.8.12",
       "summary": "Classify assets as dynamic or static and lock static obstacles to fixed world coordinates across preview and rendering."
+    },
+    {
+      "date": "2026-12-08T16:47:46+08:00",
+      "component": "obj",
+      "version": "1.8.13",
+      "summary": "Expose dynamic and static obstacle filters in the OBJ asset library."
     }
   ]
 }

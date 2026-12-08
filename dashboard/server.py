@@ -1485,7 +1485,8 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
+            # CACHE-FRAME-IMG: 帧文件不可变，允许浏览器缓存，避免播放反复下载
+            self.send_header("Cache-Control", "private, max-age=600")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -2302,7 +2303,8 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
+            # CACHE-FRAME-IMG: 原图对应固定帧，允许缓存
+            self.send_header("Cache-Control", "private, max-age=600")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -2516,6 +2518,41 @@ class H(BaseHTTPRequestHandler):
                 if _cd.get("clip") and _cd.get("clip") != clip:
                     continue
                 _hybrid.append(_jobdir)
+            # CLIPPLAY-RUNNING-CLAMP: 运行中的任务只返回已产出帧
+            _running_job = None
+            _produced = set()
+            try:
+                import glob as _gp
+                for _jd in _hybrid:
+                    _tj = {}
+                    try:
+                        with open(os.path.join(_jd, 'task.json'), encoding='utf-8') as _ft:
+                            _tj = json.load(_ft) or {}
+                    except Exception:
+                        pass
+                    _pid = int(_tj.get('pid') or 0)
+                    _alive = False
+                    if _pid:
+                        try:
+                            with open('/proc/%d/stat' % _pid) as _fp:
+                                _alive = _fp.read().split(') ', 1)[1][:1] != 'Z'
+                        except OSError:
+                            _alive = False
+                    _pd = set(os.path.basename(_p2)[:-8]
+                              for _p2 in _gp.glob(os.path.join(_jd, '*_obj.jpg')))
+                    if _alive:
+                        _running_job = os.path.basename(_jd)
+                        _produced = _pd
+                        break
+            except Exception:
+                _running_job = None
+            if _running_job and _produced:
+                stems = [x for x in stems if x in _produced]
+                if not stems:
+                    return self._send(404, {"error": "任务仍在渲染，暂无可用帧",
+                                            "batch": batch, "clip": clip,
+                                            "running_job": _running_job})
+
             # hybrid 目录直接用 _obj.jpg，标注在 annotations/
             NEW_DIRS = _hybrid + _obj_dirs + [
                 "/data/render/pipe_pc/frames",
@@ -2600,7 +2637,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {"batch": batch, "clip": clip,
                                     "module": module,
                                     "frames": frames,
-                                    "n": len(frames)})
+                                    "n": len(frames),
+                                    "running_job": _running_job,
+                                    "produced": len(_produced) if _produced else len(frames)})
 
         # [OBJ-BBOX] 参数化任务逐帧合成标注
         if u.path == "/api/render_job_annotation":
@@ -2699,7 +2738,8 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
+            # CACHE-FRAME-IMG-2: 仿真帧不可变，允许缓存
+            self.send_header("Cache-Control", "private, max-age=600")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -3760,6 +3800,7 @@ class H(BaseHTTPRequestHandler):
             out = {"obj": [], "gnd": [], "tsr": []}
 
             def scan_obj():
+                from obj_asset_motion import asset_motion_group
                 items = []
                 # ASSETS-GLOBAL: 新 3D 素材库（按国家/类别分层）
                 _groot = "/data/assets_global/OBJ_3D"
@@ -3782,6 +3823,7 @@ class H(BaseHTTPRequestHandler):
                             items.append({
                                 "key": "CANON/" + _cls,
                                 "kind": "canon3d",
+                                "motion_group": asset_motion_group(_cls),
                                 "root": "global",
                                 "n": len(_its),
                                 "assets": _its,
@@ -3813,6 +3855,7 @@ class H(BaseHTTPRequestHandler):
                                 items.append({
                                     "key": "OBS/" + _oc,
                                     "kind": "obs3d",
+                                    "motion_group": "static",
                                     "root": "global",
                                     "n": len(_ol),
                                     "files": _ol,
@@ -3846,6 +3889,7 @@ class H(BaseHTTPRequestHandler):
                                 items.append({
                                     "key": country + "/" + cls,
                                     "kind": "glb3d",
+                                    "motion_group": asset_motion_group(cls),
                                     "root": "global",
                                     "n": len(files),
                                     # NO-FILES-CAP: 全量返回，前端分页
@@ -3866,6 +3910,7 @@ class H(BaseHTTPRequestHandler):
                             continue
                         items.append({
                             "key": cls, "kind": tag,
+                            "motion_group": asset_motion_group(cls),
                             "root": "real" if tag == "real" else "proc",
                             "n": len(fs),
                             "files": fs,      # NO-FILES-CAP

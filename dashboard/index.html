@@ -5010,7 +5010,7 @@ pipe = SignRealismPipeline(cfg)`;
 (function(){
   'use strict';
 
-  var C3 = { tab: 'gnd', obj: [], gnd: [], filter: '',
+  var C3 = { tab: 'gnd', obj: [], gnd: [], filter: '', motionGroup: '',
              loaded: {obj: false, gnd: false} };
 
   function loadAssets(tab, cb){
@@ -5025,6 +5025,7 @@ pipe = SignRealismPipeline(cfg)`;
             list.push({
               lwh: model.lwh || null, uid: model.uid || fn, assetPath: model.path || '',
               cls: cls.key,
+              motionGroup: cls.motion_group,
               label: cls.label || cls.key,
               file: fn,
               kind: cls.kind || 'real',
@@ -5065,6 +5066,7 @@ pipe = SignRealismPipeline(cfg)`;
     Array.prototype.forEach.call(btns, function(b){
       b.onclick = function(){
         C3.tab = b.getAttribute('data-lt');
+        C3.filter = '';
         Array.prototype.forEach.call(btns, function(x){
           var on = (x === b);
           x.style.background = on ? '#1f6feb' : 'transparent';
@@ -5143,8 +5145,24 @@ pipe = SignRealismPipeline(cfg)`;
       return;
     }
 
+    var motionLabels = {dynamic:'动态障碍物', static:'静态障碍物'};
+    var motionButtons = '';
+    var available = list;
+    if (C3.tab === 'obj') {
+      var totals = {'':list.length, dynamic:0, static:0};
+      list.forEach(function(it){ if (it.motionGroup in motionLabels) totals[it.motionGroup]++; });
+      motionButtons = '<div role="group" aria-label="障碍物分类" style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap">' +
+        ['', 'dynamic', 'static'].map(function(group){
+          var active = group === C3.motionGroup;
+          return '<button type="button" data-motion-group="' + group + '" aria-pressed="' + active +
+            '" style="padding:4px 9px;border-radius:6px;border:1px solid #334155;background:' +
+            (active ? '#1f6feb' : '#17212d') + ';color:#fff">' +
+            (motionLabels[group] || '全部') + ' ' + totals[group] + '</button>';
+        }).join('') + '</div>';
+      if (C3.motionGroup) available = list.filter(function(it){ return it.motionGroup === C3.motionGroup; });
+    }
     var byCls = {};
-    list.forEach(function(it){ byCls[it.cls] = (byCls[it.cls] || 0) + 1; });
+    available.forEach(function(it){ byCls[it.cls] = (byCls[it.cls] || 0) + 1; });
     var bars = Object.keys(byCls).sort().map(function(k){
       return '<span class="lib-cls" data-k="' + k + '" style="display:inline-block;' +
         'padding:2px 8px;margin:2px;background:#1a2332;border:1px solid #2a3a52;' +
@@ -5154,8 +5172,8 @@ pipe = SignRealismPipeline(cfg)`;
 
     // OBJ-Q-FILTER: 分类 + 关键词双重过滤
     var shown = C3.filter
-      ? list.filter(function(x){ return x.cls === C3.filter; })
-      : list;
+      ? available.filter(function(x){ return x.cls === C3.filter; })
+      : available;
     var _q = (window.__libObjQ || '');
     if (_q) {
       shown = shown.filter(function(x){
@@ -5169,7 +5187,7 @@ pipe = SignRealismPipeline(cfg)`;
     var out = [];
     out.push('<div style="grid-column:1/-1;margin-bottom:10px;padding:6px 8px;' +
       'background:#0d1117;border-radius:6px;border:1px solid #1f2937">' +
-      '<span style="color:#94a3b8;font-size:11px;margin-right:8px">' +
+      motionButtons + '<span style="color:#94a3b8;font-size:11px;margin-right:8px">' +
       shown.length + '/' + list.length + '</span>' + bars + '</div>');
 
     shown.forEach(function(it, idx){
@@ -5194,6 +5212,13 @@ pipe = SignRealismPipeline(cfg)`;
     });
     box.innerHTML = out.join('');
 
+    box.querySelectorAll('[data-motion-group]').forEach(function(button){
+      button.onclick = function(){
+        C3.motionGroup = button.dataset.motionGroup;
+        C3.filter = '';
+        renderTab();
+      };
+    });
     Array.prototype.forEach.call(box.querySelectorAll('.lib-cls'), function(el){
       el.onclick = function(){
         C3.filter = (C3.filter === el.dataset.k) ? '' : el.dataset.k;

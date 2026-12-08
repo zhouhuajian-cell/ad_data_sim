@@ -3,7 +3,8 @@
 STATIC_CLASSES = frozenset({
     'cone', 'traffic_cone', 'barrier', 'road_barrier', 'concrete_barrier',
     'bollard', 'traffic_sign', 'traffic_light', 'tyre', 'tire', 'old_tyre',
-    'debris', 'roadblock', 'static_obstacle',
+    'debris', 'roadblock', 'static_obstacle', 'drum', 'fence', 'gate',
+    'pallet', 'trashcan', 'water_barrier',
 })
 def asset_motion_group(asset_class):
     key = str(asset_class or '').strip().lower().replace('-', '_').replace(' ', '_')
