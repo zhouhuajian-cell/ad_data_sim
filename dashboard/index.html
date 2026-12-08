@@ -239,7 +239,11 @@ window.__canQueryTsrJob=function(job){if(/^(objtask_|obj3d_|obj_|gndtask_|gnd_)/
     <!-- ==================== 2. LEFT NAV (180px) ==================== -->
     <aside id="leftNav" class="w-[200px] bg-panelBg border-r border-slate-700/80 flex flex-col shrink-0">
       <nav class="p-2 space-y-1 flex-1">
-        <button data-nav="workbench" class="nav-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border-radius:8px;text-align:left;font-size:13px;font-weight:500;transition:background .12s;background:#1f6feb;color:#ffffff">
+        <button type="button" data-nav="home" class="nav-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border-radius:8px;text-align:left;font-size:13px;font-weight:500;background:#1f6feb;color:#fff">
+          <i class="ti ti-home" aria-hidden="true" style="flex:0 0 16px;text-align:center"></i>
+          <span>首页</span>
+        </button>
+        <button data-nav="workbench" class="nav-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border-radius:8px;text-align:left;font-size:13px;font-weight:500;transition:background .12s;background:transparent;color:#94a3b8">
           <i class="ti ti-layout-columns" style="flex:0 0 16px;width:16px;text-align:center;font-size:15px"></i>
           <span style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">仿真工作台</span>
           <span style="flex:0 0 auto;min-width:28px"></span>
@@ -274,6 +278,50 @@ window.__canQueryTsrJob=function(job){if(/^(objtask_|obj3d_|obj_|gndtask_|gnd_)/
     <!-- ==================== 3. CENTER VIEWPORT CONTAINER ==================== -->
     <div class="flex-1 flex overflow-hidden min-w-0">
 
+      <style>
+        #view-home {flex:1 1 0;min-width:0;overflow:auto;background:radial-gradient(ellipse at 50% 16%,#152e50 0%,#101c2f 40%,#0c121d 76%);color:#e8eef7}
+        .sim-home-content {width:min(100%,1040px);margin:auto;padding:clamp(36px,8vh,100px) clamp(18px,4vw,54px);text-align:center}
+        .sim-home-title {margin:0;font-size:clamp(30px,5vw,58px);line-height:1.2;font-weight:750;letter-spacing:-.03em}
+        .sim-home-lead {margin:18px auto 0;max-width:36em;color:#aabacf;font-size:clamp(14px,1.6vw,17px);line-height:1.7}
+        .sim-home-actions {display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:28px 0 34px}
+        .sim-home-actions button {padding:10px 16px;border:1px solid #405674;border-radius:8px;background:#162337;color:#e8eef7;font-weight:600}
+        .sim-home-actions button:first-child {background:#1f6feb;border-color:#4b91ff;color:#fff}
+        .sim-home-modules {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+        .sim-home-card {display:flex;align-items:flex-start;gap:12px;padding:17px;min-height:102px;text-align:left;color:#ecf3fd;background:#152237;border:1px solid #324861;border-radius:10px}
+        .sim-home-card:hover,.sim-home-actions button:hover {border-color:#83b5ff}
+        .sim-home-card:focus-visible,.sim-home-actions button:focus-visible {outline:2px solid #91c4ff;outline-offset:3px}
+        .sim-home-card i {font-size:20px;color:#9cc6ff;line-height:1.35}
+        .sim-home-card strong,.sim-home-card small {display:block}
+        .sim-home-card strong {font-size:15px}
+        .sim-home-card small {margin-top:5px;color:#aabacf;line-height:1.5}
+        @media(max-width:900px){.sim-home-modules{grid-template-columns:1fr}.sim-home-card{min-height:0}}
+      </style>
+      <section id="view-home" class="view-pane flex" aria-labelledby="sim-home-title">
+        <div class="sim-home-content">
+          <h1 id="sim-home-title" class="sim-home-title">感知数据仿真平台</h1>
+          <p class="sim-home-lead">在真实道路片段中替换交通标牌、植入目标和重绘车道标线，预览仿真效果并交付结果与标注。</p>
+          <div class="sim-home-actions">
+            <button type="button" data-home-view="workbench">进入仿真工作台</button>
+            <button type="button" data-home-view="tasks">查看任务</button>
+            <button type="button" data-home-view="library">浏览素材库</button>
+          </div>
+          <div class="sim-home-modules" aria-label="按仿真模块进入任务中心">
+            <button type="button" class="sim-home-card" data-home-view="tasks" data-home-module="TSR">
+              <i class="ti ti-sign-right" aria-hidden="true"></i>
+              <span><strong>TSR 标牌仿真</strong><small>替换实拍交通标牌</small></span>
+            </button>
+            <button type="button" class="sim-home-card" data-home-view="tasks" data-home-module="OBJ">
+              <i class="ti ti-cube" aria-hidden="true"></i>
+              <span><strong>OBJ 目标仿真</strong><small>摆放动态与静态障碍物</small></span>
+            </button>
+            <button type="button" class="sim-home-card" data-home-view="tasks" data-home-module="GND">
+              <i class="ti ti-road" aria-hidden="true"></i>
+              <span><strong>GND 标线仿真</strong><small>新增或重绘道路标线</small></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       <!-- ---------- VIEW: 仿真工作台 ---------- -->
 
 <style id="library-full-width-v1">
@@ -284,7 +332,7 @@ body:has(#view-library:not(.hidden)) #view-workbench, body:has(#view-library:not
 #view-library #libTabs button,#view-library input,#view-library #libCount,#view-library #libUpload{font-size:14px!important}
 </style>
     <!-- ==================== 素材库 ==================== -->
-    <section id="view-library" class="hidden flex-1 overflow-hidden" style="display:flex;flex-direction:column;width:100%">
+    <section id="view-library" class="hidden flex-1 overflow-hidden" style="display:none;flex-direction:column;width:100%">
       <div class="flex h-full flex-col" style="width:100%">
         <div class="flex-1 flex flex-col min-w-0">
           <div class="h-10 flex items-center gap-3 px-3 border-b border-slate-700/60 bg-panelBg">
@@ -355,7 +403,7 @@ body:has(#view-library:not(.hidden)) #view-workbench, body:has(#view-library:not
       </div>
     </section>
 
-<section id="view-workbench" class="view-pane flex-1 flex overflow-hidden min-w-0">
+<section id="view-workbench" class="view-pane hidden flex-1 flex overflow-hidden min-w-0">
         <div class="flex-1 flex flex-col overflow-hidden min-w-0">
 
           <!-- Viewport Toolbar -->
@@ -5629,7 +5677,7 @@ pipe = SignRealismPipeline(cfg)`;
 (function(){
   'use strict';
 
-  var VIEWS = ['workbench', 'library', 'hardcase', 'tasks', 'settings'];
+  var VIEWS = ['home', 'workbench', 'library', 'hardcase', 'tasks', 'settings'];
 
   function show(name){
     VIEWS.forEach(function(v){
@@ -8071,6 +8119,7 @@ pipe = SignRealismPipeline(cfg)`;
   'use strict';
 
   var VIEWS = {
+    'view-home': 'flex',
     'view-workbench': 'flex',
     'view-library': 'flex',
     'view-studio': 'block',
@@ -8578,7 +8627,7 @@ pipe = SignRealismPipeline(cfg)`;
   // NAV-MASTER-FIX: 集中式导航，绝对互斥
   window.__navShow2 = function(name){
     // 全部隐藏
-    ['view-workbench','view-library','view-studio','view-tasks','view-settings','view-clip']
+    ['view-home','view-workbench','view-library','view-studio','view-tasks','view-settings','view-clip','view-wb-obj','view-wb-gnd']
       .forEach(function(id){
         var el = document.getElementById(id);
         if (!el) return;
@@ -8587,6 +8636,7 @@ pipe = SignRealismPipeline(cfg)`;
       });
     // 显示目标
     var map = {
+      home:      'view-home',
       workbench: 'view-workbench',
       library:   'view-library',
       studio:    'view-studio',
@@ -8623,7 +8673,7 @@ pipe = SignRealismPipeline(cfg)`;
     while (t && t !== document.body) {
       if (t.classList && t.classList.contains('nav-item')) {
         var n = t.getAttribute('data-nav');
-        if (n && ['workbench','library','studio','tasks','settings'].indexOf(n) >= 0) {
+        if (n && ['home','workbench','library','studio','tasks','settings'].indexOf(n) >= 0) {
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation();
@@ -8638,8 +8688,16 @@ pipe = SignRealismPipeline(cfg)`;
     }
   }, true);
 
-  // 启动时确保只有工作台可见
-  setTimeout(function(){ window.__navShow2('workbench'); }, 300);
+  document.getElementById('view-home').addEventListener('click', function(e){
+    var entry = e.target.closest('[data-home-view]');
+    if (!entry) return;
+    if (entry.dataset.homeModule) {
+      window.__taskCenterModule = entry.dataset.homeModule;
+    }
+    var nav = document.querySelector('.nav-item[data-nav="' + entry.dataset.homeView + '"]');
+    if (nav) nav.click();
+    if (entry.dataset.homeModule && window.__applyTaskCenterModule) window.__applyTaskCenterModule();
+  });
 
   window.__navShow = fix;
 
@@ -8653,7 +8711,7 @@ pipe = SignRealismPipeline(cfg)`;
       Object.keys(VIEWS).forEach(function(id){
         var el = document.getElementById(id);
         if (!el) return;
-        if (getComputedStyle(el).display !== 'none') cur = id;
+        if (!el.classList.contains('hidden') && getComputedStyle(el).display !== 'none') cur = id;
       });
       if (cur) {
         var name = cur.replace('view-', '');
@@ -11465,6 +11523,8 @@ pipe = SignRealismPipeline(cfg)`;
       p.style.setProperty('box-shadow', on ? '0 0 0 1px rgba(255,255,255,.15) inset' : 'none', 'important');
     });
 
+    if (options.preserveView) { syncParamPanel(); return; }
+
     // SWITCH-ROBUST: OBJ/GND 进播放器；失败也要切视图，不能卡住
     if (MOD !== 'tsr') {
       var _ok = false;
@@ -11660,7 +11720,7 @@ pipe = SignRealismPipeline(cfg)`;
 
   // INIT-NO-OVERRIDE: 只在用户没点过时初始化
   setTimeout(function(){
-    if (!window.__MODFILTER) setModule('tsr');
+    if (!window.__MODFILTER) setModule('tsr', {preserveView:true});
   }, 1500);
   console.log('[UNIFIED-MODULE] ready');
 })();

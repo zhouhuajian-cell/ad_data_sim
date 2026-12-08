@@ -3,7 +3,7 @@
   "baseline_recorded_at": "2026-11-24",
   "note": "首次建立版本基线；不追溯此前版本",
   "versions": {
-    "platform": "1.12.4",
+    "platform": "1.12.5",
     "tsr": "1.7.1",
     "obj": "1.8.13",
     "gnd": "1.0.10"
@@ -800,6 +800,12 @@
       "component": "obj",
       "version": "1.8.13",
       "summary": "Expose dynamic and static obstacle filters in the OBJ asset library."
+    },
+    {
+      "date": "2026-12-08T17:04:20+08:00",
+      "component": "platform",
+      "version": "1.12.5",
+      "summary": "Add a simulation homepage with workspace, tasks, asset library and module shortcuts."
     }
   ]
 }
