@@ -350,19 +350,29 @@ def plan_multiple_tracks(poses, stems, obst_by_stem, planes_by_stem, asset_specs
     Pairwise circumscribed circles are conservative for arbitrary yaw. This is
     a preview gate, not proof that unobserved real space is empty.
     """
+    from obj_asset_motion import asset_motion_group
     accepted=[]
     for index,spec in enumerate(asset_specs):
+        fixed = asset_motion_group(spec.get('class')) == 'static'
         size=np.asarray(spec['lwh'],float)
         if size.shape!=(3,) or np.any(~np.isfinite(size)) or np.any(size<=0):raise ValueError('invalid asset dimensions')
         best=None
         for off in offset_candidates:
-            for lat in ((0.,) if spec.get('motion') in ('cross_lr','cross_rl') else lateral_candidates):
+            for lat in ((0.,) if not fixed and spec.get('motion') in ('cross_lr','cross_rl') else lateral_candidates):
                 # Keep targets in separate lateral corridors; 3D-safe vehicles
                 # placed one behind the other may otherwise collapse into one
                 # confusing image-space overlap. This is only a preliminary gate.
                 if any(abs(lat-p['track']['lateral_m'])<3.0 for p in accepted):continue
-                if spec.get('direction')=='oncoming' and abs(lat)<3.:continue
-                tr=build_ego_path_track(poses,stems,offset_m=off,lateral_m=lat,relative_speed_mps=relative_speed_mps,motion=spec.get('motion','straight'),direction=spec.get('direction','same'))
+                if fixed:
+                    first = np.asarray(poses[stems[0]], float)
+                    center = first @ [off, lat, 0., 1.]
+                    yaw = math.atan2(first[1,0], first[0,0]) - math.pi
+                    tr = {'positions': dict.fromkeys(stems, (float(center[0]), float(center[1]), yaw)),
+                          'offset_m': off, 'lateral_m': lat, 'motion': 'static',
+                          'direction': 'same', 'trajectory_kind': 'world_static'}
+                else:
+                    if spec.get('direction')=='oncoming' and abs(lat)<3.:continue
+                    tr=build_ego_path_track(poses,stems,offset_m=off,lateral_m=lat,relative_speed_mps=relative_speed_mps,motion=spec.get('motion','straight'),direction=spec.get('direction','same'))
                 tr['track_id']='synthetic_%d_%s'%(index,str(spec['uid']))
                 local=world_to_lidar(tr,poses,stems)
                 check=precheck_track(local,stems,obst_by_stem,planes_by_stem,size,max_collision_ratio=0.,y_max=visible_y_max)
@@ -412,6 +422,7 @@ def ego_speed_profile(poses,stems):
 
 def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
     """Absolute user placement in first LiDAR coordinates, then world motion."""
+    from obj_asset_motion import asset_motion_group, stationary_placement
     if not stems: raise ValueError('没有帧')
     first = np.asarray(poses[stems[0]], float)
     times = np.array([float(s) for s in stems]); dt=times-times[0]
@@ -421,7 +432,8 @@ def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
     ego_speed=ego_speed_profile(poses,stems)
     accepted=[]
     for i,spec in enumerate(specs):
-        p=dict(spec['placement'])
+        fixed = asset_motion_group(spec.get('class')) == 'static'
+        p=stationary_placement(spec['placement']) if fixed else dict(spec['placement'])
         reference=p.get('route_reference') or ('world' if p.get('route') or abs(float(p.get('yaw',0.)))>1. else 'road')
         if reference not in ('road','world'):raise ValueError('路线参考系无效')
         route_diagnostics={'source':'user_world_route' if p.get('route') else 'fixed_world_heading'}
@@ -451,7 +463,7 @@ def plan_manual_tracks(poses, stems, obstacles, planes, specs, strict=True):
                 v=first@np.array([q[0],q[1],0.,1.]);forward=first[:3,:3]@np.array([math.cos(a),math.sin(a),0.])
                 positions[s]=(float(v[0]),float(v[1]),math.atan2(forward[1],forward[0])-math.pi)
         track={'positions':positions,'lateral_m':p['y'],'offset_m':p['x'],
-               'motion':'manual_world','trajectory_kind':'manual_world','world_frame':'first_lidar','placement':dict(p),
+               'motion':'static' if fixed else 'manual_world','trajectory_kind':'manual_world','world_frame':'first_lidar','placement':dict(p),
                'route_reference':reference,'route_diagnostics':route_diagnostics}
         local=world_to_lidar(track,poses,stems)
         ground,ground_info=manual_ground_heights(poses,stems,local,planes,return_diagnostics=True,world_positions=positions)

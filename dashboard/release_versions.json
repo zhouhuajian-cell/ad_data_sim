@@ -3,9 +3,9 @@
   "baseline_recorded_at": "2026-11-24",
   "note": "首次建立版本基线；不追溯此前版本",
   "versions": {
-    "platform": "1.12.3",
+    "platform": "1.12.4",
     "tsr": "1.7.1",
-    "obj": "1.8.11",
+    "obj": "1.8.12",
     "gnd": "1.0.10"
   },
   "changes": [
@@ -782,6 +782,18 @@
       "component": "obj",
       "version": "1.8.11",
       "summary": "Formal first-frame preview uses full clip planning and the production OBJ render pipeline."
+    },
+    {
+      "date": "2026-12-07T17:07:18+08:00",
+      "component": "platform",
+      "version": "1.12.4",
+      "summary": "白屏修复：①素材工坊 3D 预览支持无版本目录/studio_image3d 旧布局的模型回退；②播放器改为图片解码成功后再替换 src，避免逐帧换源白帧；③运行中的任务只返回已产出帧（clip_play 带 running_job/produced）；④帧图片改为可缓存（private,max-age=600），减少播放重复下载与 BrokenPipe"
+    },
+    {
+      "date": "2026-12-08T16:37:57+08:00",
+      "component": "obj",
+      "version": "1.8.12",
+      "summary": "Classify assets as dynamic or static and lock static obstacles to fixed world coordinates across preview and rendering."
     }
   ]
 }

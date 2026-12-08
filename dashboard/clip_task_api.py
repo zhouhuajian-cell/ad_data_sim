@@ -87,6 +87,7 @@ def inspect(raw, module='obj'):
     return {'ok':True,'path':p,'camera':cams[0],'frames':len(frames),'first':os.path.basename(frames[0][0])[:-4]}
 
 def assets():
+    from obj_asset_motion import asset_motion_group
     data=json.load(open(INDEX,encoding='utf-8'));out=[]
     from obj_surface_lights import profiles
     lamp_profiles=profiles()
@@ -95,17 +96,20 @@ def assets():
         if not os.path.isfile(a.get('path','')):continue
         profile=lamp_profiles.get(a['uid'])
         if profile and profile.get('model_sha256')!=a.get('model_sha256'):profile=None
-        out.append({'uid':a['uid'],'class':a['true_class'],'lwh':a.get('lwh'),'model_revision':a.get('model_sha256'),'lamp_profile':profile})
+        out.append({'uid':a['uid'],'class':a['true_class'],'motion_group':asset_motion_group(a['true_class']),'lwh':a.get('lwh'),'model_revision':a.get('model_sha256'),'lamp_profile':profile})
     return out
 
 def normalize_placements(placements,available=None):
     import copy,math
     from manual_route import validate_route
+    from obj_asset_motion import asset_motion_group, stationary_placement
     placements=copy.deepcopy(placements)
     if not isinstance(placements,list) or not 1<=len(placements)<=6:raise ValueError('请摆放 1 至 6 个目标')
     available=available if available is not None else {a['uid']:a for a in assets()}
-    for item in placements:
+    for i,item in enumerate(placements):
         if not isinstance(item,dict) or item.get('uid') not in available:raise ValueError('摆放素材无效或已删除')
+        if asset_motion_group(available[item['uid']].get('class')) == 'static':
+            item = placements[i] = stationary_placement(item)
         item['speed_mode']=str(item.get('speed_mode') or 'relative')
         item['route_reference']=item.get('route_reference') or ('world' if item.get('route') or abs(float(item.get('yaw',0.)))>1. else 'road')
         if item['route_reference'] not in ('road','world'):raise ValueError('路线参考系无效')
@@ -137,6 +141,7 @@ def launch_deferred(job):
 
 def build_obj_setup(body):
     import copy
+    from obj_asset_motion import asset_motion_group
     body=copy.deepcopy(body)
     available={a['uid']:a for a in assets()}
     placements=body.get('placements')
@@ -170,6 +175,9 @@ def build_obj_setup(body):
     allow_oncoming=bool(body.get('allow_oncoming',False))
     if allow_oncoming and mode!='random':raise ValueError('对向行驶请使用随机轨迹模式')
     specs=[{'uid':a['uid'],'class':a['class'],'motion':m,'direction':random.SystemRandom().choice(['same','oncoming']) if allow_oncoming else 'same'} for a,m in zip(selected,motions)]
+    for spec in specs:
+        if asset_motion_group(spec['class']) == 'static':
+            spec.update(motion='static', direction='same')
     if placements is not None:
         for spec,placement in zip(specs,placements):
             spec['placement']={k:placement[k] for k in ('x','y','yaw','speed','speed_mode')}

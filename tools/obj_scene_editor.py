@@ -42,22 +42,16 @@ def scene(raw, index=0):
 
 
 def _preview_context(raw, placements):
-    from clip_task_api import resolve, assets
+    from clip_task_api import resolve, assets, normalize_placements
     from label_gate import list_clip_frames
     from obj_clip_trajectory import stable_seed
     from obj_scene_motion import compute_obj_poses
     from lidar_depth_core import load_points, fit_ground_plane
     from cloud_collision import extract_obstacle_points
     from smooth_track import plan_manual_tracks
-    import math
-    if not isinstance(placements,list) or not 1<=len(placements)<=6:raise ValueError('请添加1至6个目标')
     library={a['uid']:a for a in assets()}; specs=[]
-    for p in placements:
-        asset=library.get(p.get('uid'))
-        if asset is None:raise ValueError('素材已删除或不可用')
-        for k,lo,hi in [('x',2,200),('y',-25,25),('yaw',-360,360),('speed',-15,55)]:
-            value=float(p.get(k,0))
-            if not math.isfinite(value) or not lo<=value<=hi:raise ValueError('参数无效：'+k)
+    for p in normalize_placements(placements, library):
+        asset=library[p['uid']]
         specs.append({'placement':dict(p),'lwh':asset['lwh'],'class':asset['class']})
     root=resolve(raw); frames=list_clip_frames(root); stems=[os.path.splitext(os.path.basename(im))[0] for im,x in frames]
     key='%016x'%stable_seed(root,*stems); poses,_=compute_obj_poses(root,stems,cache_path='/data/avsynth/cache/ego_motion/'+key+'.json')
@@ -120,7 +114,11 @@ def timeline(raw, placements):
                 events.append({'frame':fi,'type':'real_cloud_collision' if s in blocked else 'clearance_warning','targets':[i],'blocking':s in blocked,'detail':detail})
             if local['x']<2 or local['x']>200 or abs(local['y'])>25:events.append({'frame':fi,'type':'out_of_range','targets':[i],'blocking':False})
         for c in plan['pair_conflicts']:events.append({'frame':stems.index(c['stem']),'type':'synthetic_collision','targets':[c['other'],i],'blocking':True})
-        synthetic.append({'id':i,'uid':p['uid'],'size':spec['lwh'],'class':spec['class'],'points':points,'rotations':[plan['rotations_world'][s] for s in stems],'ground_support':plan['ground_support'],'route_mode':'road_follow' if plan['track'].get('route_reference')=='road' else 'custom_world' if p.get('route') else 'straight_world','route_diagnostics':plan['track'].get('route_diagnostics')})
+        track=plan['track']
+        route_mode = ('world_static' if track.get('motion') == 'static'
+                      else 'road_follow' if track.get('route_reference') == 'road'
+                      else 'custom_world' if track['placement'].get('route') else 'straight_world')
+        synthetic.append({'id':i,'uid':p['uid'],'size':spec['lwh'],'class':spec['class'],'points':points,'rotations':[plan['rotations_world'][s] for s in stems],'ground_support':plan['ground_support'],'route_mode':route_mode,'route_diagnostics':track.get('route_diagnostics')})
     vehicle_kinds={'car','suv','van','pickup','truck','bus','motorcycle','bicycle','rider','tricycle','vehicle'}
     for fi,((image,xml),s) in enumerate(zip(frames,stems)):
         data=load_frame_labels(root,xml_path=xml) or {};seen=set();rel=inv@np.asarray(poses[s],float)
@@ -178,7 +176,10 @@ def recommend(raw, placements):
 
 def road_route(raw, placements):
     from manual_route import road_aligned_route
+    from obj_asset_motion import asset_motion_group
     root,frames,stems,poses,obstacles,planes,specs=_preview_context(raw,placements)
+    if any(asset_motion_group(spec['class']) == 'static' for spec in specs):
+        raise ValueError('静态障碍物固定在世界坐标，不能生成行驶路线')
     routes=[];diagnostics=[]
     for p in placements:
         route,quality=road_aligned_route(poses,stems,p);routes.append(route);diagnostics.append(quality)

@@ -11,6 +11,13 @@ class BatchTests(unittest.TestCase):
         p=self.template()['placements'];out=api.normalize_placements(p,{'moto':{},'truck':{}});out[0]['route'][1][0]=100
         self.assertEqual(p[0]['route'][1][0],40)
         with self.assertRaises(ValueError):api.normalize_placements(p,{'truck':{}})
+    def test_saved_cone_following_ego_is_reset_to_fixed_world_placement(self):
+        old = dict(self.template()['placements'][0], uid='cone')
+        fixed, = api.normalize_placements([old], {'cone': {'class': 'cone'}})
+        self.assertEqual((fixed['speed'], fixed['speed_mode'], fixed['route_reference']),
+                         (0., 'absolute', 'world'))
+        self.assertNotIn('route', fixed)
+        self.assertEqual(old['speed_mode'], 'relative')
     def test_discovery_and_pipeline_for_every_clip_with_isolated_failures(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)/'sources';root.mkdir();renders=Path(td)/'renders';renders.mkdir();batches=Path(td)/'batches';job='objbatch_'+'a'*32;folder=batches/job;folder.mkdir(parents=True)

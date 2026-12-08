@@ -14205,8 +14205,23 @@ LatestRequest.prototype.run = async function(fetcher, apply){
 
     // Use the same stable URLs as the preloader; a new job/clip changes its stamp.
     var urls = clipFrameURLs(f);
-    oi.src = urls.orig;
-    si.src = urls.sim;
+    // DECODE-THEN-SWAP: 先解码成功再替换 src，播放时不再出现白帧
+    (function(el, url, seq){
+      if (!el || !url) return;
+      if (el.getAttribute('src') === url) return;
+      var pre = new Image();
+      pre.onload = function(){ if (seq === P.__bboxRenderSeq) el.src = url; };
+      pre.onerror = function(){ if (seq === P.__bboxRenderSeq) el.src = url; };
+      pre.src = url;
+    })(oi, urls.orig, renderSeq);
+    (function(el, url, seq){
+      if (!el || !url) return;
+      if (el.getAttribute('src') === url) return;
+      var pre = new Image();
+      pre.onload = function(){ if (seq === P.__bboxRenderSeq) el.src = url; };
+      pre.onerror = function(){ if (seq === P.__bboxRenderSeq) el.src = url; };
+      pre.src = url;
+    })(si, urls.sim, renderSeq);
 
     // The clip API may supply a paired image without annotation dimensions.
     // Read metadata from that exact image's job; never borrow another task's boxes.
@@ -17805,12 +17820,15 @@ function build(){
     .then(function(v){
       var list=(v.assets||[]);
       if(!list.length){ host.textContent='暂无可用 3D 素材'; return; }
+      var groups={dynamic:'动态障碍物',static:'静态障碍物'};
+      var order=Object.keys(groups);
+      list.sort(function(a,b){return order.indexOf(a.motion_group)-order.indexOf(b.motion_group);});
       var items=list.map(function(a){
         var cls=String(a.class||'car');
         var key=(a.uid.indexOf('OBS/')===0)?a.uid:('CANON/'+cls);
         return {
           value: a.uid,
-          label: cls+' \u00b7 '+a.uid,
+          label: (groups[a.motion_group]||'素材')+' · '+cls+' · '+a.uid,
           sub: (Array.isArray(a.lwh)?a.lwh.map(function(n){return Number(n).toFixed(2);}).join(' \u00d7 ')+' m':''),
           thumb: '/api/assets/image?module=obj&kind=canon3d&key='+
                  encodeURIComponent(key)+'&file='+encodeURIComponent(a.uid)+'.glb'
@@ -17882,9 +17900,9 @@ window.__deleteServerTask=async function(job){
  localStorage.setItem('psim.jobs',JSON.stringify(window.__JOB_REG||{}));
 };
 </script>
-<script type="module" src="/static/obj_bev3d.js?v=20261202-axis"></script>
+<script type="module" src="/static/obj_bev3d.js?v=asset-motion-groups"></script>
 <script src="/static/obj_workspace_controls.js?v=1"></script>
-<script src="/static/obj_scene_editor.js?v=render-preview-1"></script>
+<script src="/static/obj_scene_editor.js?v=asset-motion-groups"></script>
 <script src="/static/obj_scene_batch.js?v=render-preview-1"></script>
 <script src="/static/obj_clip_info.js?v=4"></script>
 <script src="/static/studio_blendkit.js?v=1.11.0"></script>

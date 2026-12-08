@@ -429,11 +429,13 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                 max(_z_smooth) - min(_z_smooth)))
 
     # Every requested asset gets its own clip-level track and unique ID.
+    from obj_asset_motion import asset_motion_group
+    contains_static = any(asset_motion_group(spec['class']) == 'static' for spec in asset_specs)
     if _tmode == 'manual_world':
         from smooth_track import plan_manual_tracks
         if any(not _planes_by_stem.get(s) for s in stems):raise ValueError('人工摆放需要完整片段点云与地面拟合')
-        plans=plan_manual_tracks(ego_poses,stems,_obst_by_stem,_planes_by_stem,[{'lwh':q['sprite']['lwh'],'placement':q['placement']} for q in asset_specs])
-    elif count>1 or _tmode in ('random','cross_lr','cross_rl'):
+        plans=plan_manual_tracks(ego_poses,stems,_obst_by_stem,_planes_by_stem,[{'lwh':q['sprite']['lwh'],'class':q['class'],'placement':q['placement']} for q in asset_specs])
+    elif contains_static or count>1 or _tmode in ('random','cross_lr','cross_rl'):
         if count>1 and _tmode not in ('follow_road','random'):raise ValueError('multi-object tasks require random or follow_road')
         from smooth_track import plan_multiple_tracks
         _pair_clear=None
@@ -466,7 +468,7 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                                             _plan_bbox(_prior['lidar'],_prior['size'],_stem),.12):
                             return False
                 return True
-        _planning_specs=[{'uid':q['sprite']['uid'],'lwh':q['sprite'].get('lwh') or [4.6,1.9,1.4],'motion':q.get('motion','straight'),'direction':q.get('direction','same')} for q in asset_specs]
+        _planning_specs=[{'uid':q['sprite']['uid'],'class':q['class'],'lwh':q['sprite'].get('lwh') or [4.6,1.9,1.4],'motion':q.get('motion','straight'),'direction':q.get('direction','same')} for q in asset_specs]
         plans=plan_multiple_tracks(ego_poses,stems,_obst_by_stem,_planes_by_stem,_planning_specs,
                                   relative_speed_mps=float(pp.get('relative_speed_mps',1.0)),image_pair_clear=_pair_clear,
                                   visible_y_max=max(lat+2.0,8.0))

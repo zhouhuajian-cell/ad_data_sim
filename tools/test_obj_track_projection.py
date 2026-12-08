@@ -1,10 +1,23 @@
 import unittest
 from unittest import mock
+import numpy as np
 from obj_track_projection import projected_bbox,too_much_overlap
 import smooth_track
 
 
 class ProjectionTest(unittest.TestCase):
+    def test_random_static_target_stays_in_world_as_ego_moves(self):
+        stems = ['1', '2', '3']
+        poses = {stem: np.eye(4) for stem in stems}
+        for i, stem in enumerate(stems):
+            poses[stem][0, 3] = 5. * i
+        plan, = smooth_track.plan_multiple_tracks(
+            poses, stems, {}, {}, [{'uid': 'cone', 'class': 'cone', 'lwh': [.4, .4, .7],
+                                    'motion': 'turn', 'direction': 'oncoming'}],
+            offset_candidates=(20.,), lateral_candidates=(0.,))
+        self.assertEqual(len(set(plan['track']['positions'].values())), 1)
+        self.assertEqual([plan['lidar'][stem]['x'] for stem in stems], [20., 15., 10.])
+        self.assertEqual(plan['track']['trajectory_kind'], 'world_static')
     def test_planner_tries_another_corridor_if_image_boxes_overlap(self):
         stems=['1','2','3']
         def build(_poses,_stems,offset_m,lateral_m,**_kwargs):
