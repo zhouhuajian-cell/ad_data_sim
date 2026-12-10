@@ -103,13 +103,17 @@ def weight_of(uid):
 class MaskChecker:
     """用 Mask2Former 路面/车辆掩码校验落点合法性。"""
 
-    def __init__(self, img, K, R, t, extractor=None):
+    def __init__(self, img, K, R, t, extractor=None, diagnostics=False):
         from gnd_mask_4a import MapillaryMarkingExtractor
         self.K, self.R, self.t = K, R, t
         self.ext = extractor or MapillaryMarkingExtractor()
         # 车辆掩码
-        veh = self.ext.get_vehicle_mask(img, prob_thresh=0.5) > 127
-        self.veh = veh
+        if diagnostics:
+            veh, self.diagnostic_surface = self.ext.get_scene_masks(img, prob_thresh=0.5)
+        else:
+            veh = self.ext.get_vehicle_mask(img, prob_thresh=0.5)
+            self.diagnostic_surface = None
+        self.veh = veh > 127
         # 这里只提供粗粒度的道路视锥门禁。车辆掩码不能从道路候选中扣除，
         # 否则“自然遮挡”会被误当成 3D 穿模；真实物体碰撞交给 3D 门禁。
         h, w = img.shape[:2]

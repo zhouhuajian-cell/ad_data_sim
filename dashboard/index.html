@@ -128,6 +128,41 @@ function MODTAG(k){ return window.__MODTAG_IMPL(k); }
   object-fit: contain !important; display: block !important;
   width: auto !important; height: auto !important; }
 #cpCv, #cpCvSim { position: absolute !important; pointer-events: none !important; }
+#cpObjDiagnostics, #cpDiagDialog button, #cpDiagDialog select {
+  background:#161b24; color:#e2e8f0; border:1px solid #334155;
+  border-radius:5px; padding:4px 8px;
+}
+#cpDiagDialog {
+  inset:0; margin:0; width:100%; height:100%; max-width:none; max-height:none;
+  box-sizing:border-box; padding:12px; color:#e2e8f0; background:#111821;
+  border:0; overflow:hidden;
+}
+#cpDiagDialog[open] { display:grid; grid-template-rows:auto auto minmax(0,1fr) auto; gap:8px; }
+#cpDiagDialog::backdrop { background:rgb(0 0 0 / 65%); }
+#cpDiagDialog header, .cp-diag-controls {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+}
+#cpDiagDialog header { justify-content:space-between; }
+#cpDiagTitle { font-size:16px; margin:0; }
+.cp-diag-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); min-height:0; gap:8px; }
+.cp-diag-pair figure { display:grid; grid-template-rows:auto minmax(0,1fr); margin:0; min-width:0; min-height:0; background:#090e14; }
+.cp-diag-pair figcaption { padding:8px; text-align:center; border-bottom:1px solid #253141; }
+.cp-diag-viewport { position:relative; overflow:hidden; touch-action:none; cursor:grab; display:grid; place-items:center; min-height:0; }
+.cp-diag-viewport:active { cursor:grabbing; }
+.cp-diag-viewport img:not([hidden]) {
+  position:absolute; inset:0; width:100%; height:100%; object-fit:contain;
+  transform:translate(var(--pan-x, 0px),var(--pan-y, 0px)) scale(var(--zoom, 1));
+  pointer-events:none; user-select:none;
+}
+#cpDiagStatus { z-index:1; padding:8px 12px; margin:0; max-width:90%; text-align:center; background:#161b24; border-radius:5px; }
+#cpDiagFrame { font-variant-numeric:tabular-nums; }
+#cpDiagSeek { min-width:120px; flex:1; accent-color:#1f6feb; }
+#cpDiagLegend { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:20px; }
+#cpDiagLegend span::before {
+  content:""; display:inline-block; width:10px; height:10px; margin-right:5px;
+  background:var(--swatch); border:1px solid #64748b;
+}
+@media (max-width:650px) { .cp-diag-pair { grid-template-columns:1fr; grid-template-rows:repeat(2,minmax(0,1fr)); } }
 </style>
 <style id="obj-clip-task-style">
 #view-tasks [data-task-active="OBJ"] #mpObjRow,#view-tasks [data-task-active="OBJ"] #mpRealRow,#view-tasks [data-task-active="OBJ"] #taskBatchObj,#view-tasks [data-task-active="OBJ"] #modPanel>.task-help,#view-tasks [data-task-active="OBJ"] #modPanel>div:not(#objClipTask):first-of-type{display:none!important}
@@ -13630,6 +13665,7 @@ LatestRequest.prototype.run = async function(fetcher, apply){
         // 叠加
         '<label style="display:flex;align-items:center;gap:3px;color:#c9d1d9;cursor:pointer">' +
           '<input id="cpChkBbox" type="checkbox" checked style="accent-color:#22D3EE"> BBox</label>' +
+        '<button id="cpObjDiagnostics" type="button" hidden>Mask / 深度 / 点云</button>' +
         '<div style="flex:1"></div>' +
         // 播放
         '<button id="cpPrev2" style="background:#090E1A;border:1px solid #334155;' +
@@ -13752,7 +13788,39 @@ LatestRequest.prototype.run = async function(fetcher, apply){
           'style="flex:1;height:4px;accent-color:#1F6FEB;cursor:pointer">' +
         '<span id="cpStem" style="color:#3B4048;font-size:9.5px;' +
           'font-family:monospace;min-width:130px">--</span>' +
-      '</div>';
+      '</div>' +
+      `<dialog id="cpDiagDialog" aria-labelledby="cpDiagTitle">
+        <header>
+          <h2 id="cpDiagTitle">OBJ 逐帧诊断</h2>
+          <div><button id="cpDiagFullscreen" type="button">浏览器全屏</button> <form method="dialog" style="display:inline"><button>关闭</button></form></div>
+        </header>
+        <div class="cp-diag-controls">
+          <button id="cpDiagPrev" type="button" title="左方向键">上一帧</button>
+          <button id="cpDiagPlay" type="button" title="空格键播放或暂停">播放</button>
+          <button id="cpDiagNext" type="button" title="右方向键">下一帧</button>
+          <span id="cpDiagFrame"></span>
+          <input id="cpDiagSeek" type="range" min="0" max="0" value="0" aria-label="诊断播放进度">
+          <select id="cpDiagLayer" aria-label="诊断图层">
+            <option value="alpha">最终可见 Mask</option>
+            <option value="sim_depth">Blender 车体深度</option>
+            <option value="real_depth">实拍 LiDAR 深度</option>
+            <option value="foreground">实拍前景 Mask</option>
+            <option value="occlusion">遮挡判定</option>
+            <option value="lidar_bev">实拍 LiDAR 点云 · BEV</option>
+            <option value="lidar_image">实拍 LiDAR 点云 · 相机投影</option>
+            <option value="occupancy">实拍障碍物占用 · BEV</option>
+            <option value="drivable">感知可行驶区域 · BEV</option>
+          </select>
+          <button id="cpDiagZoomOut" type="button" aria-label="缩小">−</button>
+          <button id="cpDiagZoomReset" type="button" title="重置缩放和平移">100%</button>
+          <button id="cpDiagZoomIn" type="button" aria-label="放大">+</button>
+        </div>
+        <div class="cp-diag-pair">
+          <figure><figcaption>仿真成片</figcaption><div id="cpDiagLeft" class="cp-diag-viewport"><img id="cpDiagComposite" alt="同一帧的仿真成片" hidden></div></figure>
+          <figure><figcaption id="cpDiagLayerLabel"></figcaption><div id="cpDiagRight" class="cp-diag-viewport"><img id="cpDiagImage" alt="当前帧诊断图" hidden><p id="cpDiagStatus" role="status"></p></div></figure>
+        </div>
+        <div id="cpDiagLegend"></div>
+      </dialog>`;
 
     host.appendChild(v);
     bind(v);
@@ -14213,10 +14281,256 @@ LatestRequest.prototype.run = async function(fetcher, apply){
     else sim=quality(f.sim,stamp);
     return {orig:original,sim:sim};
   }
+
+  var objDiag = {request:0, playToken:0, frames:[], index:0, views:[], playing:false, poll:null, ownsFullscreen:false};
+
+  function diagIsBev(){
+    return ['lidar_bev','occupancy','drivable'].includes($('cpDiagLayer').value);
+  }
+
+  function paintDiagViewport(){
+    ['cpDiagLeft','cpDiagRight'].forEach(function(id, i){
+      var view = objDiag.views[i], node = $(id);
+      node.style.setProperty('--zoom', view.zoom);
+      node.style.setProperty('--pan-x', view.x + 'px');
+      node.style.setProperty('--pan-y', view.y + 'px');
+    });
+    $('cpDiagZoomReset').textContent = objDiag.views.map(function(v){return Math.round(v.zoom * 100) + '%';})
+      .filter(function(v,i,a){return i === 0 || v !== a[0];}).join(' / ');
+  }
+
+  function resetDiagViewport(){
+    objDiag.views = [{zoom:1,x:0,y:0},{zoom:1,x:0,y:0}];
+    paintDiagViewport();
+  }
+
+  function preloadDiagImage(url){
+    return new Promise(function(resolve){
+      var probe = new Image();
+      probe.onerror = function(){ resolve(false); };
+      probe.onload = function(){
+        probe.decode().then(function(){resolve(true);},function(){resolve(false);});
+      };
+      probe.src = url;
+    });
+  }
+
+  function updateDiagControls(){
+    var seek = $('cpDiagSeek'), last = objDiag.frames.length - 1;
+    seek.max = Math.max(0, last);
+    seek.value = objDiag.index;
+    seek.disabled = last < 1;
+    $('cpDiagPlay').disabled = last < 1;
+    $('cpDiagPlay').textContent = objDiag.playing ? '暂停' : '播放';
+    $('cpDiagPlay').title = last < 1 ? '只有一帧可用。整段任务生成更多帧后可播放。' : '空格键播放或暂停';
+    $('cpDiagPrev').disabled = objDiag.index <= 0;
+    $('cpDiagNext').disabled = objDiag.index >= last;
+  }
+
+  async function refreshObjDiagnostics(){
+    var stem = objDiag.frames[objDiag.index], dialog = $('cpDiagDialog');
+    if (!stem || !dialog.open) return;
+    var request = ++objDiag.request, job = objDiag.job;
+    var layer = $('cpDiagLayer'), key = layer.value;
+    var image = $('cpDiagImage'), status = $('cpDiagStatus');
+    var depthLegend = '<span style="--swatch:#ffaf00">&lt;10 米</span><span style="--swatch:#f4e154">10–&lt;20 米</span>' +
+      '<span style="--swatch:#34d285">20–&lt;40 米</span><span style="--swatch:#26bccf">40–&lt;80 米</span>' +
+      '<span style="--swatch:#7c79f8">≥80 米</span><span style="--swatch:#000">无有效深度</span>';
+    var pointLegend = '<span style="--swatch:#37b7df">近地面</span><span style="--swatch:#f6d73e">0.18–&lt;0.6 米</span>' +
+      '<span style="--swatch:#ec625b">0.6–&lt;2.8 米</span><span style="--swatch:#bd88e2">≥2.8 米</span>' +
+      '<span style="--swatch:#b4b4b4">相对地面高度未知</span>';
+    var occupancyLegend = '<span style="--swatch:#ec625b">实拍障碍物占用</span><span style="--swatch:#303843">未知</span>';
+    var actorLegend = '<span style="--swatch:#48afff">EGO 自车</span><span style="--swatch:#fa8ef2">SIM 仿真目标</span>' +
+      '<span style="--swatch:#ffbbb2">OBS 实拍障碍物框</span>';
+    var legends = {
+      alpha: '白色表示仿真车体可见，灰色表示部分透明，黑色表示不可见。',
+      foreground: '白色表示参与深度比较的实拍前景区域。',
+      sim_depth: depthLegend,
+      real_depth: depthLegend + ' · 实拍点云投影与前景内局部补点',
+      occlusion: '<span style="--swatch:#34d280">仿真车通过</span><span style="--swatch:#f46464">被实拍前景遮挡</span>' +
+        '<span style="--swatch:#face47">实拍深度未知，审阅时保留</span><span style="--swatch:#000">未参与比较</span>',
+      lidar_bev: '前方 60 米 · 左右各 15 米 · 按离地高度着色 ' + pointLegend,
+      lidar_image: '当前帧实拍点云投影至去畸变相机画面 ' + pointLegend,
+      occupancy: occupancyLegend + ' 前方 60 米 · 0.5 米网格',
+      drivable: '<span style="--swatch:#2fb76d">有道路及地面证据</span>' +
+        '<span style="--swatch:#e9943c">非机动车路面或路外区域</span>' + occupancyLegend + ' 仅展示感知结果'
+    };
+    updateDiagControls();
+    $('cpDiagLayerLabel').textContent = layer.selectedOptions[0].textContent;
+    $('cpDiagLegend').innerHTML = legends[key] + (diagIsBev() ? ' · ' + actorLegend : '');
+    var params = new URLSearchParams({job:job, name:stem + '_' + key + '.png'});
+    if (key !== 'alpha') params.set('sub','obj_diagnostics');
+    var base = '/api/render_job_image?';
+    var simURL = base + new URLSearchParams({job:job, name:stem+'_obj.jpg', max:'1920'});
+    var diagURL = base + params;
+    var result = await Promise.all([preloadDiagImage(simURL), preloadDiagImage(diagURL)]);
+    if (!dialog.open || request !== objDiag.request) return;
+    var composite = $('cpDiagComposite');
+    if (result[0]) composite.src = simURL;
+    if (result[1]) image.src = diagURL;
+    composite.hidden = !result[0];
+    image.hidden = !result[1];
+    showDiagPosition(stem);
+    status.hidden = result.every(Boolean);
+    status.textContent = !result[0] ? '成片读取失败。' : !result[1] ? '此帧没有保存该图层。' : '';
+  }
+
+  function stopDiagPlayback(){
+    objDiag.playing = false;
+    ++objDiag.playToken;
+    updateDiagControls();
+  }
+
+  function showDiagPosition(stem){
+    $('cpDiagFrame').textContent = (objDiag.index + 1) + '/' + objDiag.frames.length + ' · ' + stem +
+      (objDiag.frames.length === 1 ? ' · 单帧' : '');
+  }
+
+  async function updateDiagFrameList(job){
+    var response = await fetch('/api/obj/diagnostic-frames?job=' + encodeURIComponent(job), {cache:'no-store'});
+    var data = await response.json();
+    if (!response.ok || !data.frames.length) throw Error(data.error || '该任务尚无可播放的帧。');
+    return data;
+  }
+
+  function startDiagFramePolling(job){
+    clearInterval(objDiag.poll);
+    objDiag.poll = setInterval(async function(){
+      var dialog = $('cpDiagDialog');
+      try {
+        var data = await updateDiagFrameList(job);
+        if (!dialog.open || objDiag.job !== job) return;
+        if (data.frames.length > objDiag.frames.length) {
+          var stem = objDiag.frames[objDiag.index];
+          objDiag.frames = data.frames;
+          objDiag.index = Math.max(0, data.frames.indexOf(stem));
+          if (!$('cpDiagComposite').hidden) showDiagPosition(stem);
+          updateDiagControls();
+        }
+        if (data.final) clearInterval(objDiag.poll);
+      } catch (_) {
+        // A running task can briefly be unavailable while publishing its output.
+      }
+    }, 3000);
+  }
+
+  function diagFullscreenLabel(){
+    $('cpDiagFullscreen').textContent = document.fullscreenElement ? '退出浏览器全屏' : '浏览器全屏';
+  }
+
+  async function enterDiagFullscreen(){
+    if (document.fullscreenElement || !document.fullscreenEnabled) return;
+    try {
+      await document.documentElement.requestFullscreen();
+      objDiag.ownsFullscreen = true;
+    } catch (_) {
+      // The modal still occupies the full viewport when native fullscreen is unavailable.
+    }
+  }
+
+  function seekDiag(index){
+    stopDiagPlayback();
+    if (!objDiag.frames.length) return;
+    objDiag.index = Math.max(0, Math.min(index, objDiag.frames.length - 1));
+    refreshObjDiagnostics();
+  }
+
+  async function toggleDiagPlayback(){
+    if (objDiag.playing) { stopDiagPlayback(); return; }
+    if (objDiag.frames.length < 2) return;
+    var token = ++objDiag.playToken;
+    objDiag.playing = true;
+    updateDiagControls();
+    if (objDiag.index === objDiag.frames.length - 1) {
+      objDiag.index = 0;
+      await refreshObjDiagnostics();
+    }
+    while (token === objDiag.playToken && $('cpDiagDialog').open && objDiag.index < objDiag.frames.length - 1) {
+      await new Promise(function(resolve){ setTimeout(resolve, 1000 / (P.fps || 6)); });
+      if (token !== objDiag.playToken || !$('cpDiagDialog').open) return;
+      ++objDiag.index;
+      await refreshObjDiagnostics();
+    }
+    if (token === objDiag.playToken) stopDiagPlayback();
+  }
+
+  async function openObjDiagnostics(){
+    if (P.module !== 'obj' || !P.frames.length || objDiag.opening) return;
+    objDiag.opening = true;
+    pause();
+    var dialog = $('cpDiagDialog'), status = $('cpDiagStatus'), start = P.frames[P.idx].stem;
+    var src = new URL(clipFrameURLs(P.frames[P.idx]).sim, location.origin);
+    var job = P.simOverride && P.simOverride.job;
+    if (!job && src.pathname === '/api/render_job_image') job = src.searchParams.get('job');
+    var request = ++objDiag.request;
+    objDiag.frames = [];
+    objDiag.index = 0;
+    stopDiagPlayback();
+    resetDiagViewport();
+    $('cpDiagComposite').hidden = $('cpDiagImage').hidden = true;
+    $('cpDiagFrame').textContent = '';
+    $('cpDiagLegend').textContent = '';
+    status.textContent = '读取任务帧…';
+    status.hidden = false;
+    await enterDiagFullscreen();
+    dialog.showModal();
+    objDiag.opening = false;
+    diagFullscreenLabel();
+    try {
+      if (!/^(objtask_|obj3d_)/.test(job || '')) throw Error('此处没有关联的 OBJ 三维任务。');
+      var data = await updateDiagFrameList(job);
+      if (!dialog.open || request !== objDiag.request) return;
+      objDiag.job = job;
+      objDiag.frames = data.frames;
+      objDiag.index = Math.max(0, data.frames.indexOf(start));
+      if (!data.final) startDiagFramePolling(job);
+      await refreshObjDiagnostics();
+    } catch (error) {
+      if (dialog.open && request === objDiag.request) status.textContent = error.message;
+    }
+  }
+
+  function zoomDiag(factor, index, x, y){
+    objDiag.views.forEach(function(view, i){
+      if (index !== null && diagIsBev() && i !== index) return;
+      var zoom = Math.min(8, Math.max(1, view.zoom * factor)), ratio = zoom / view.zoom;
+      view.x = zoom === 1 ? 0 : x - (x - view.x) * ratio;
+      view.y = zoom === 1 ? 0 : y - (y - view.y) * ratio;
+      view.zoom = zoom;
+    });
+    paintDiagViewport();
+  }
+
+  function bindDiagViewport(node, index){
+    var drag;
+    node.addEventListener('wheel', function(e){
+      e.preventDefault();
+      var rect = node.getBoundingClientRect();
+      zoomDiag(e.deltaY < 0 ? 1.25 : .8, index, e.clientX - rect.left - rect.width/2, e.clientY - rect.top - rect.height/2);
+    }, {passive:false});
+    node.addEventListener('pointerdown', function(e){
+      if (e.button !== 0 || objDiag.views[index].zoom === 1) return;
+      node.setPointerCapture(e.pointerId);
+      drag = {id:e.pointerId, x:e.clientX, y:e.clientY};
+    });
+    node.addEventListener('pointermove', function(e){
+      if (!drag || e.pointerId !== drag.id) return;
+      objDiag.views.forEach(function(view, i){
+        if (diagIsBev() && i !== index) return;
+        view.x += e.clientX - drag.x;
+        view.y += e.clientY - drag.y;
+      });
+      drag.x = e.clientX; drag.y = e.clientY;
+      paintDiagViewport();
+    });
+    node.addEventListener('lostpointercapture', function(){ drag = null; });
+  }
+
   function showFrame(i){
     if (!P.frames.length) return;
     i = Math.max(0, Math.min(i, P.frames.length - 1));
     P.idx = i;
+    $('cpObjDiagnostics').hidden = (P.module !== 'obj');
     var renderSeq = P.__bboxRenderSeq = (P.__bboxRenderSeq || 0) + 1;
     var f = P.frames[i];
     if (P.simOverride && P.simOverride.onlyStem) {
@@ -14578,6 +14892,57 @@ LatestRequest.prototype.run = async function(fetcher, apply){
 
   /* ---------- 绑定 ---------- */
   function bind(v){
+    var diag = $('cpDiagDialog');
+    diag.addEventListener('close', function(){
+      if (diag.open) return;
+      ++objDiag.request;
+      clearInterval(objDiag.poll);
+      stopDiagPlayback();
+      if (objDiag.ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(function(){});
+      objDiag.ownsFullscreen = false;
+    });
+    document.addEventListener('fullscreenchange', diagFullscreenLabel);
+    $('cpDiagFullscreen').onclick = async function(){
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(function(){});
+        objDiag.ownsFullscreen = false;
+      } else {
+        await enterDiagFullscreen();
+        if (objDiag.ownsFullscreen && diag.open) {
+          diag.close();
+          diag.showModal();
+        }
+      }
+    };
+    diag.addEventListener('keydown', function(e){
+      e.stopPropagation();
+      if (e.target.tagName === 'SELECT') return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekDiag(objDiag.index + (e.key === 'ArrowLeft' ? -1 : 1));
+      } else if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) toggleDiagPlayback();
+      }
+    });
+    $('cpObjDiagnostics').onclick = openObjDiagnostics;
+    $('cpDiagLayer').onchange = function(){
+      stopDiagPlayback();
+      resetDiagViewport();
+      $('cpDiagImage').hidden = true;
+      $('cpDiagStatus').hidden = false;
+      $('cpDiagStatus').textContent = '读取诊断图…';
+      refreshObjDiagnostics();
+    };
+    $('cpDiagPrev').onclick = function(){ seekDiag(objDiag.index - 1); };
+    $('cpDiagNext').onclick = function(){ seekDiag(objDiag.index + 1); };
+    $('cpDiagSeek').oninput = function(){ seekDiag(Number(this.value)); };
+    $('cpDiagPlay').onclick = toggleDiagPlayback;
+    $('cpDiagZoomOut').onclick = function(){ zoomDiag(.8, null, 0, 0); };
+    $('cpDiagZoomReset').onclick = resetDiagViewport;
+    $('cpDiagZoomIn').onclick = function(){ zoomDiag(1.25, null, 0, 0); };
+    bindDiagViewport($('cpDiagLeft'), 0);
+    bindDiagViewport($('cpDiagRight'), 1);
     $('cpPlay').onclick = play;
     $('cpPrev').onclick = function(){ pause(); showFrame(P.idx - 1); };
     $('cpNext').onclick = function(){ pause(); showFrame(P.idx + 1); };

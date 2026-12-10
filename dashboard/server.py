@@ -2682,6 +2682,21 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(500, {"error": str(e)})
 
+        if u.path == '/api/obj/diagnostic-frames':
+            job = (q.get('job') or [''])[0]
+            if not re.fullmatch(r'(?:objtask_|obj3d_)[A-Za-z0-9_-]+', job):
+                return self._send(400, {'error': 'OBJ 任务 ID 无效'})
+            for root in ('/data/render_hybrid', '/data/render'):
+                try:
+                    with os.scandir(os.path.join(root, job)) as entries:
+                        frames = sorted(e.name[:-8] for e in entries if e.name.endswith('_obj.jpg') and e.is_file())
+                except FileNotFoundError:
+                    continue
+                if frames:
+                    final = not job.startswith('objtask_') or os.path.isfile(os.path.join(root, job, 'trajectory_manifest.json'))
+                    return self._send(200, {'frames': frames, 'final': final})
+            return self._send(404, {'error': '该任务尚无可播放的 OBJ 图像'})
+
         # [PARAMS] 读取参数化产出图
         if u.path == "/api/render_job_image":
             job = (q.get("job") or [""])[0]
@@ -2736,7 +2751,7 @@ class H(BaseHTTPRequestHandler):
                 with open(fp, "rb") as f:
                     data = f.read()
             self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Type", "image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg")
             self.send_header("Content-Length", str(len(data)))
             # CACHE-FRAME-IMG-2: 仿真帧不可变，允许缓存
             self.send_header("Cache-Control", "private, max-age=600")

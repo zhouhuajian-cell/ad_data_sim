@@ -3,9 +3,9 @@
   "baseline_recorded_at": "2026-11-24",
   "note": "首次建立版本基线；不追溯此前版本",
   "versions": {
-    "platform": "1.12.4",
+    "platform": "1.15.1",
     "tsr": "1.7.1",
-    "obj": "1.8.13",
+    "obj": "1.11.2",
     "gnd": "1.0.10"
   },
   "changes": [
@@ -800,6 +800,60 @@
       "component": "obj",
       "version": "1.8.13",
       "summary": "Expose dynamic and static obstacle filters in the OBJ asset library."
+    },
+    {
+      "date": "2026-12-10",
+      "component": "platform",
+      "version": "1.13.0",
+      "summary": "在 OBJ 结果播放器中并排查看仿真成片与逐帧 Mask、深度和遮挡诊断。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "obj",
+      "version": "1.9.0",
+      "summary": "三维渲染保存固定米制色阶的仿真与实拍深度预览、实拍前景和遮挡判定。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "platform",
+      "version": "1.14.0",
+      "summary": "OBJ 播放器支持查看实拍点云、占用和可行驶区域图层。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "obj",
+      "version": "1.10.0",
+      "summary": "融合单帧 LiDAR、道路语义和障碍标注，生成逐帧 BEV 感知诊断。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "platform",
+      "version": "1.15.0",
+      "summary": "OBJ 诊断改为对称全屏双栏，支持同步播放、键盘切帧、拖动进度和缩放平移。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "obj",
+      "version": "1.11.0",
+      "summary": "BEV 诊断区分自车、仿真目标与实拍障碍物，并绘制目标标识与轮廓。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "obj",
+      "version": "1.11.1",
+      "summary": "BEV 标签避让相邻目标标签，保留类别、编号及指向轮廓的引线。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "obj",
+      "version": "1.11.2",
+      "summary": "BEV 实拍障碍物图层排除源 XML 中的历史仿真标注，防止重复占用与标签。"
+    },
+    {
+      "date": "2026-12-10",
+      "component": "platform",
+      "version": "1.15.1",
+      "summary": "OBJ 诊断支持浏览器原生全屏，自动同步运行中任务可播放帧数并提示单帧模式。"
     }
   ]
 }

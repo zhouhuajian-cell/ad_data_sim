@@ -583,7 +583,8 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
         vehicles = []
         try:
             from batch_canonical_v2 import MaskChecker
-            _checker = MaskChecker(raw, Kn_, Rr, tv_, extractor=_extractor)
+            _checker = MaskChecker(raw, Kn_, Rr, tv_, extractor=_extractor,
+                                   diagnostics=lidar_xyz is not None and plane is not None)
             _extractor = _checker.ext
         except Exception as e:
             print("  [%s] MaskChecker 不可用: %s" % (stem, str(e)[:60]))
@@ -881,6 +882,14 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
             print("  [REALBOX-ERR2]", str(_e2)[:120])
 
         alpha_path = os.path.join(out, stem + '_alpha.png')
+        if lidar_xyz is not None:
+            from obj_bev_diagnostics import write_bev_diagnostics
+            try:
+                write_bev_diagnostics(out, stem, raw, lidar_xyz, plane, Kn, Rr, tv_, placed_labels,
+                                      getattr(_checker, 'diagnostic_surface', None),
+                                      getattr(_checker, 'veh', None), vehicles)
+            except (OSError, cv2.error) as exc:
+                print(f'  [{stem}] OBJ BEV diagnostics could not be saved: {exc}', flush=True)
         if not vehicles:
             if not cv2.imwrite(alpha_path, np.zeros(raw.shape[:2], np.uint8)):
                 raise IOError('Unable to write empty alpha: ' + stem)
@@ -1001,6 +1010,11 @@ def _run_canonical_branch(cfg, pp, frames, out, sp, cls,
                                                 unknown_policy='retain_unverified')
                 if not cv2.imwrite(alpha_path, body_alpha):
                     raise IOError('Unable to write visible body alpha: ' + stem)
+                from obj_depth_diagnostics import write_diagnostics
+                try:
+                    write_diagnostics(out, stem, sd, rd, foreground)
+                except (OSError, cv2.error) as exc:
+                    print(f'  [{stem}] OBJ diagnostics could not be saved: {exc}', flush=True)
                 comp = np.clip(comp, 0, 255).astype(np.uint8)
                 comp = postprocess(comp, body_alpha, enabled=daylight_post_enabled)
                 comp = apply_profile(comp, body_alpha, sd, appearance)

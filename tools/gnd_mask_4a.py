@@ -26,10 +26,19 @@ class MapillaryMarkingExtractor:
             idx for idx, label in self.model.config.id2label.items()
             if label.lower() in _veh_kw
         ]
+        self.road_diagnostic_ids = [idx for idx, label in self.model.config.id2label.items()
+                                    if label.lower() in ('road', 'service lane', 'lane marking - general', 'lane marking - crosswalk')]
+        self.non_road_diagnostic_ids = [idx for idx, label in self.model.config.id2label.items()
+                                        if label.lower() in ('sidewalk', 'curb', 'bike lane', 'terrain', 'vegetation')]
 
     @torch.no_grad()
     def get_vehicle_mask(self, img_bgr, prob_thresh=0.5):
         """VEHICLE-MASK-API: 返回车辆/行人像素 mask (uint8 0/255)。"""
+        return self.get_scene_masks(img_bgr, prob_thresh, include_surface=False)[0]
+
+    @torch.no_grad()
+    def get_scene_masks(self, img_bgr, prob_thresh=0.5, *, include_surface=True):
+        """Reuse one inference for the existing vehicle mask and optional road evidence."""
         h, w = img_bgr.shape[:2]
         img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
         pil_img = Image.fromarray(img_rgb)
@@ -41,12 +50,21 @@ class MapillaryMarkingExtractor:
         mask_probs = outputs.masks_queries_logits.sigmoid()
         sem_logits = torch.einsum("bqc,bqhw->bchw",
                                   class_probs, mask_probs)
+        surface = None
+        if include_surface:
+            score, label = sem_logits[0].max(dim=0)
+            label = label.cpu().numpy()
+            confident = score.cpu().numpy() > .5
+            surface = np.zeros(label.shape, np.uint8)
+            surface[confident & np.isin(label, self.road_diagnostic_ids)] = 1
+            surface[confident & np.isin(label, self.non_road_diagnostic_ids)] = 2
+            surface = cv2.resize(surface, (w, h), interpolation=cv2.INTER_NEAREST)
         sem_logits = F.interpolate(sem_logits, size=(h, w),
                                    mode="bilinear", align_corners=False)
         if not self.vehicle_ids:
-            return np.zeros((h, w), np.uint8)
+            return np.zeros((h, w), np.uint8), surface
         vprob = sem_logits[0, self.vehicle_ids, :, :].sum(dim=0).cpu().numpy()
-        return (vprob > prob_thresh).astype(np.uint8) * 255
+        return (vprob > prob_thresh).astype(np.uint8) * 255, surface
 
     @torch.no_grad()
     def get_marking_mask(self, img_bgr, prob_thresh=0.12):
